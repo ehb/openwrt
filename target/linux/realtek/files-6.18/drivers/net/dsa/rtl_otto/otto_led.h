@@ -3,10 +3,12 @@
 #ifndef _OTTO_LED_H
 #define _OTTO_LED_H
 
+#include <linux/kconfig.h>
 #include <linux/types.h>
 
 struct device_node;
 struct otto_dsa_priv;
+struct otto_led_sw_cfg;
 
 struct otto_led_cfg {
 	const char *compatible;
@@ -21,6 +23,7 @@ struct otto_led_cfg {
 	bool per_port_sets;
 	bool validate_mode;
 	bool wide_mask;
+	const struct otto_led_sw_cfg *sw;
 
 	void (*init)(struct otto_dsa_priv *priv, const struct device_node *node);
 	void (*write_masks)(struct otto_dsa_priv *priv, u64 copper, u64 fiber);
@@ -39,5 +42,13 @@ struct device_node *otto_led_find_node(struct otto_dsa_priv *priv);
 int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *node,
 			const struct device_node *dn, unsigned int port);
 void otto_led_init(struct otto_dsa_priv *priv);
+
+#if IS_ENABLED(CONFIG_NET_DSA_OTTO_LEDS)
+extern const struct otto_led_sw_cfg otto_led_sw_930x_cfg;
+
+void otto_led_sw_init(struct otto_dsa_priv *priv, const struct device_node *node);
+#else
+static inline void otto_led_sw_init(struct otto_dsa_priv *priv, const struct device_node *node) {}
+#endif
 
 #endif /* _OTTO_LED_H */
