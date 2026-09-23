@@ -361,6 +361,7 @@ void otto_led_init(struct otto_dsa_priv *priv)
 	}
 
 	priv->led->init(priv, node);
+	otto_led_sw_init(priv, node);
 }
 
 const struct otto_led_cfg otto_led_838x_cfg = {
@@ -378,6 +379,9 @@ const struct otto_led_cfg otto_led_930x_cfg = {
 	.glb_ctrl = RTL930X_LED_GLB_CTRL,
 	.port_num = RTL930X_LED_PORT_NUM_CTRL,
 	.set_ctrl = RTL930X_LED_SET0_0_CTRL,
+#if IS_ENABLED(CONFIG_NET_DSA_OTTO_LEDS)
+	.sw = &otto_led_sw_930x_cfg,
+#endif
 	.per_port_sets = true,
 	.validate_mode = false,
 	.wide_mask = false,
