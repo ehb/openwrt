@@ -111,6 +111,7 @@ struct otto_l3_route {
 	u64 ingress_blocked;		/* ports its PIE rule leaves to the CPU, RTL83xx */
 	struct otto_l3_nexthop nh;
 	struct pie_rule pr;
+	u32 neigh_hits;			/* its packet counter at the last neighbour pass */
 	struct fib_info *fi;
 	bool hw_forward;
 	bool vid_lost;			/* its device has no VID to route in any more */
@@ -215,6 +216,7 @@ struct otto_l3_ctrl {
 	unsigned long l2_wait_due;	/* when it looks next */
 	atomic64_t ports_changed;
 	struct delayed_work isolation_work;	/* writes PIE routes again */
+	struct delayed_work neigh_work;	/* reports gateways in use */
 	struct otto_l3_gate_rule gate_want[OTTO_L3_GATE_RULES];	/* for the tag gate */
 	struct otto_l3_gate_rule gate_have[OTTO_L3_GATE_RULES];	/* what it lets through now */
 	int gate_rules;		/* how many, or -1 when unknown */

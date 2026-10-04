@@ -5227,6 +5227,70 @@ static int otto_l3_fib_notifier(struct notifier_block *this, unsigned long event
 	return NOTIFY_DONE;
 }
 
+static void otto_l3_neigh_used(struct otto_l3_route *r)
+{
+	struct neighbour *n = NULL;
+	struct net_device *dev;
+
+	dev = dev_get_by_index(&init_net, r->gw_ifindex);
+	if (!dev)
+		return;
+
+	if (r->attr.type == ROUTE_TYPE_IP4UC)
+		n = neigh_lookup(&arp_tbl, &r->gw_ip.s6_addr32[3], dev);
+	else if (IS_REACHABLE(CONFIG_IPV6))
+		n = neigh_lookup(&nd_tbl, &r->gw_ip, dev);
+
+	if (n) {
+		neigh_event_send(n, NULL);
+		neigh_release(n);
+	}
+
+	dev_put(dev);
+}
+
+/* Whether the switch routed a frame of the route since the last pass, from
+ * the packet counter of its PIE rule. A route without one counts as used.
+ */
+static bool otto_l3_route_hit(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	struct otto_dsa_priv *priv = ctrl->priv;
+	u32 hits;
+
+	if (ctrl->cfg->use_l3_tables || r->pr.packet_cntr < 0 || !priv->stats->packet_cntr_read)
+		return true;
+
+	hits = priv->stats->packet_cntr_read(priv, r->pr.packet_cntr);
+	if (hits == r->neigh_hits)
+		return false;
+
+	r->neigh_hits = hits;
+	return true;
+}
+
+/* The CPU sees none of the frames the switch routes, so the kernel would
+ * take a gateway in use for an idle one and stop probing it, and its L2
+ * entry would age out. Report the gateway of every route the switch
+ * routed through since the last pass as used.
+ */
+static void otto_l3_neigh_work_do(struct work_struct *work)
+{
+	struct otto_l3_ctrl *ctrl = container_of(to_delayed_work(work), struct otto_l3_ctrl,
+						 neigh_work);
+	struct otto_l3_route *r;
+
+	scoped_guard(mutex, &ctrl->resource_lock) {
+		list_for_each_entry(r, &ctrl->routes_list, list) {
+			if (r->gw_ifindex && otto_l3_route_has_gw(r) && otto_l3_route_hit(ctrl, r))
+				otto_l3_neigh_used(r);
+		}
+	}
+
+	/* A longer interval lets a neighbour in use go stale between passes */
+	queue_delayed_work(ctrl->priv->wq, &ctrl->neigh_work,
+			   max_t(unsigned long, NEIGH_VAR(&arp_tbl.parms, DELAY_PROBE_TIME), HZ));
+}
+
 static void otto_l3_net_event_work_do(struct work_struct *work)
 {
 	struct otto_l3_net_event_work *net_work =
@@ -6024,6 +6088,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	disable_work_sync(&ctrl->bridge_work);
 	disable_delayed_work_sync(&ctrl->l2_wait_work);
 	disable_delayed_work_sync(&ctrl->isolation_work);
+	disable_delayed_work_sync(&ctrl->neigh_work);
 
 	if (ctrl->nd_nb.notifier_call) {
 		unregister_netdevice_notifier(&ctrl->nd_nb);
@@ -6244,6 +6309,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	disable_delayed_work(&ctrl->l2_wait_work);
 	INIT_DELAYED_WORK(&ctrl->isolation_work, otto_l3_isolation_work_do);
 	disable_delayed_work(&ctrl->isolation_work);
+	INIT_DELAYED_WORK(&ctrl->neigh_work, otto_l3_neigh_work_do);
 	/* otto_l3_fast_aged() and the other work callers find the controller from here on */
 	smp_store_release(&priv->l3_ctrl, ctrl);
 
@@ -6339,6 +6405,9 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 		if (READ_ONCE(ctrl->resync_wanted))
 			queue_delayed_work(system_long_wq, &ctrl->resync_work, 0);
 	}
+
+	if (ctrl->cfg->setup)
+		queue_delayed_work(priv->wq, &ctrl->neigh_work, HZ);
 
 	if (ctrl->cfg->dbgfs_init)
 		ctrl->cfg->dbgfs_init(ctrl);
