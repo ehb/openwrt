@@ -17,6 +17,7 @@
 #include "otto_stats.h"
 #include "otto_vlan.h"
 #include "otto_stp.h"
+#include "otto_tc.h"
 
 /* 802.1X */
 #define RTL838X_RMA_BPDU_FLD_PMSK		(0x4348)
@@ -141,6 +142,9 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.n_pie_blocks = 12,
 	.pie = &otto_pie_838x_cfg,
 	.pie_cls_flower = true,
+	.meter_parse = otto_tc_838x_meter_parse,
+	.meter_set = otto_tc_838x_meter_set,
+	.meter_clear = otto_tc_838x_meter_clear,
 	.port_ignore = 0x1f,
 	.vlan_tables_read = otto_vlan_838x_tables_read,
 	.vlan_set_tagged = otto_vlan_838x_set_tagged,

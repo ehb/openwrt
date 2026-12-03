@@ -30,6 +30,27 @@
 
 #define MAX_PRIOS 8
 #define MAX_INTF_MTUS 8
+#define OTTO_METERS 64
+#define OTTO_METER_UNITS 2
+#define OTTO_METER_BURSTS 2
+
+struct otto_meter_cfg {
+	bool pkt;
+	u32 rate;
+	u32 burst;
+};
+
+struct otto_meter_burst {
+	u32 value;
+	unsigned int refcount;
+};
+
+struct otto_meter {
+	u32 index;		/* hw_index of the tc police action */
+	unsigned int refcount;
+	struct otto_meter_cfg cfg;
+	u8 slot;
+};
 
 /* special port action controls */
 /* values:
@@ -486,6 +507,11 @@ struct otto_dsa_cfg {
 				    const struct flow_action_entry *act, bool ingress);
 	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
 				    bool ingress);
+	int (*meter_parse)(const struct flow_action_entry *act, struct otto_meter_cfg *cfg,
+			   struct netlink_ext_ack *extack);
+	int (*meter_set)(struct otto_dsa_priv *priv, int meter, const struct otto_meter_cfg *cfg,
+			 int slot);
+	void (*meter_clear)(struct otto_dsa_priv *priv, int meter);
 	void (*print_matrix)(struct otto_dsa_priv *priv);
 	int rma_bpdu_fld_pmask;
 	int spcl_trap_eapol_ctrl;
@@ -627,6 +653,8 @@ struct otto_dsa_priv {
 	bool tc_initialized;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
 	struct list_head tc_flows;	/* flower rules by PIE entry, under tc_flow_lock */
+	struct otto_meter meters[OTTO_METERS];
+	struct otto_meter_burst meter_burst[OTTO_METER_UNITS][OTTO_METER_BURSTS];
 	DECLARE_BITMAP(pie_use_bm, MAX_PIE_ENTRIES);
 	DECLARE_BITMAP(octet_cntr_use_bm, MAX_COUNTERS);
 	DECLARE_BITMAP(packet_cntr_use_bm, MAX_COUNTERS * 2);

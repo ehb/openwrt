@@ -8,6 +8,7 @@
 
 struct dsa_switch;
 struct otto_dsa_priv;
+struct otto_meter_cfg;
 
 int otto_tc_init(struct otto_dsa_priv *priv);
 void otto_tc_cleanup(struct otto_dsa_priv *priv);
@@ -19,6 +20,11 @@ int otto_tc_cls_flower_del(struct dsa_switch *ds, int port,
 int otto_tc_cls_flower_stats(struct dsa_switch *ds, int port,
 			     struct flow_cls_offload *cls, bool ingress);
 
+int otto_tc_838x_meter_parse(const struct flow_action_entry *act, struct otto_meter_cfg *cfg,
+			     struct netlink_ext_ack *extack);
+int otto_tc_838x_meter_set(struct otto_dsa_priv *priv, int meter,
+			   const struct otto_meter_cfg *cfg, int slot);
+void otto_tc_838x_meter_clear(struct otto_dsa_priv *priv, int meter);
 int otto_tc_930x_port_rate_police_add(struct dsa_switch *ds, int port,
 				      const struct flow_action_entry *act,
 				      bool ingress);
