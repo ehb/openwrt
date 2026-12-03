@@ -35,6 +35,21 @@
 
 #define MAX_PRIOS 8
 #define MAX_INTF_MTUS 8
+#define OTTO_METERS 64
+#define OTTO_METER_BURSTS 2
+
+struct otto_meter_cfg {
+	bool pkt;
+	u32 rate;
+	u32 burst;
+};
+
+struct otto_meter {
+	unsigned long cookie;	/* the tc police action, whose index is only unique in its netns */
+	unsigned int refcount;
+	struct otto_meter_cfg cfg;
+	u8 slot;
+};
 
 struct otto_dsa_qdisc_stats {
 	u64 tx_bytes;
@@ -445,6 +460,7 @@ struct otto_dsa_priv {
 	struct dentry *tc_debugfs;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
 	struct list_head tc_flows;	/* flower rules with a PIE entry, under tc_flow_lock */
+	struct otto_meter meters[OTTO_METERS];
 	struct rtl83xx_flow **tc_rows;	/* the one in each PIE entry for tc, under tc_flow_lock */
 	DECLARE_BITMAP(pie_use_bm, MAX_PIE_ENTRIES);
 	DECLARE_BITMAP(octet_cntr_use_bm, MAX_COUNTERS);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <net/dsa.h>
+#include <linux/bitfield.h>
 #include <linux/bitmap.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
@@ -50,6 +51,18 @@ struct rtl83xx_flow {
 #define RTL838X_IGR_BWCTRL_PORT_RATE_CTRL(port)	(0xAC58 + ((port) * 4))
 #define RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX	  GENMASK(15, 0)
 #define RTL838X_SCHED_Q_EGR_RATE_CTRL(p, q)	(0xC00C + ((p) << 7) + ((q) << 2))
+#define RTL838X_METER_BYTE_LB_THR_CTRL		0x4B00
+#define RTL838X_METER_PKT_LB_THR_CTRL		0x4B04
+#define RTL838X_METER_CTRL_LO(meter)		(0x4B10 + (meter) * 8)
+#define RTL838X_METER_CTRL_HI(meter)		(0x4D04 + ((meter) - 32) * 8)
+#define RTL838X_METER_CTRL_RATE			GENMASK(17, 0)
+#define RTL838X_METER_CTRL_THRGRP		BIT(18)
+#define RTL838X_METER_CTRL_PKT_MODE		BIT(19)
+#define RTL838X_METER_CTRL_ENABLE		BIT(21)
+#define RTL838X_METER_CTRL_DROP			BIT(22)
+#define RTL838X_METER_BYTE_RATE_MAX		GENMASK(15, 0)
+#define RTL838X_METER_BYTE_BURST_UNIT		128
+#define RTL838X_METER_BURST_MAX			GENMASK(15, 0)
 
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 #define RTL930X_BANDWIDTH_CTRL_EGRESS(port)	(0x7660 + (port * 16))
@@ -334,10 +347,11 @@ static void otto_tc_flow_bypass_all(struct rtl83xx_flow *flow)
 	flow->rule.bypass_ibc_sc = true;
 }
 
-static int otto_tc_validate_flow_actions(struct flow_rule *rule)
+static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow_rule *rule,
+					 struct netlink_ext_ack *extack)
 {
+	bool final = false, fwd = false, police = false;
 	const struct flow_action_entry *act;
-	bool final = false, fwd = false;
 	int i, count = 0;
 
 	flow_action_for_each(i, act, &rule->action) {
@@ -346,6 +360,23 @@ static int otto_tc_validate_flow_actions(struct flow_rule *rule)
 		case FLOW_ACTION_ACCEPT:
 		case FLOW_ACTION_DROP:
 			final = true;
+			break;
+		case FLOW_ACTION_POLICE:
+			if (!priv->tc->meter_set) {
+				NL_SET_ERR_MSG_MOD(extack, "police not supported on this switch");
+				return -EOPNOTSUPP;
+			}
+			if (act->police.exceed.act_id != FLOW_ACTION_DROP ||
+			    act->police.notexceed.act_id != FLOW_ACTION_ACCEPT) {
+				NL_SET_ERR_MSG_MOD(extack, "police: only exceed drop, conform ok");
+				return -EOPNOTSUPP;
+			}
+			if (act->police.peakrate_bytes_ps || act->police.avrate ||
+			    act->police.overhead) {
+				NL_SET_ERR_MSG_MOD(extack, "police: no peakrate, avrate, overhead");
+				return -EOPNOTSUPP;
+			}
+			police = true;
 			break;
 		case FLOW_ACTION_TRAP:
 		case FLOW_ACTION_REDIRECT:
@@ -365,14 +396,105 @@ static int otto_tc_validate_flow_actions(struct flow_rule *rule)
 		}
 	}
 
+	if (police && count != 1) {
+		NL_SET_ERR_MSG_MOD(extack, "police must be the only action");
+		return -EOPNOTSUPP;
+	}
+
 	if (!count || (final && count != 1))
 		return -EOPNOTSUPP;
 
 	return 0;
 }
 
+static int otto_tc_meter_get(struct otto_dsa_priv *priv, const struct flow_action_entry *act,
+			     struct rtl83xx_flow *flow, struct netlink_ext_ack *extack)
+{
+	int meter, slot, free = -1, err;
+	u32 burst[OTTO_METER_BURSTS] = {};
+	struct otto_meter_cfg cfg;
+
+	err = priv->tc->meter_parse(act, &cfg, extack);
+	if (err)
+		return err;
+
+	/* filters that share a police action share its meter */
+	for (meter = 0; meter < OTTO_METERS; meter++) {
+		struct otto_meter *m = &priv->meters[meter];
+
+		if (!m->refcount) {
+			free = meter;
+			continue;
+		}
+
+		if (m->cfg.pkt == cfg.pkt)
+			burst[m->slot] = m->cfg.burst;
+		if (m->cookie != act->cookie)
+			continue;
+
+		/* the action was changed after its meter was set up */
+		if (m->cfg.pkt != cfg.pkt || m->cfg.rate != cfg.rate ||
+		    m->cfg.burst != cfg.burst) {
+			NL_SET_ERR_MSG_MOD(extack, "police action in use with other parameters");
+			return -EBUSY;
+		}
+
+		m->refcount++;
+		goto out;
+	}
+
+	if (free < 0) {
+		NL_SET_ERR_MSG_MOD(extack, "all meters are in use");
+		return -ENOSPC;
+	}
+
+	/* The meters of a unit share two bursts, 0 is one that none of them uses */
+	slot = burst[1] == cfg.burst || (burst[0] && burst[0] != cfg.burst);
+	if (burst[slot] && burst[slot] != cfg.burst) {
+		NL_SET_ERR_MSG_MOD(extack, "only two different bursts per unit");
+		return -EOPNOTSUPP;
+	}
+
+	meter = free;
+	err = priv->tc->meter_set(priv, meter, &cfg, slot);
+	if (err)
+		return err;
+
+	priv->meters[meter] = (struct otto_meter) {
+		.cookie = act->cookie,
+		.refcount = 1,
+		.cfg = cfg,
+		.slot = slot,
+	};
+out:
+	flow->rule.meter_sel = true;
+	flow->rule.meter_data = meter;
+
+	return 0;
+}
+
+static void otto_tc_meter_put(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	if (!--priv->meters[flow->rule.meter_data].refcount)
+		priv->tc->meter_clear(priv, flow->rule.meter_data);
+}
+
+/* Linux drops frames longer than the mtu of a police action, with their Ethernet header. The
+ * switch does not know one.
+ */
+static int otto_tc_police_mtu_check(struct otto_dsa_priv *priv, int port, u32 mtu,
+				    struct netlink_ext_ack *extack)
+{
+	if (mtu >= priv->ports[port].dp->user->mtu + VLAN_ETH_HLEN)
+		return 0;
+
+	NL_SET_ERR_MSG_MOD(extack, "police: the mtu has to hold the longest frame of the port");
+
+	return -EOPNOTSUPP;
+}
+
 static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload *f,
-			    struct rtl83xx_flow *flow)
+			    struct rtl83xx_flow *flow, int ingress_port)
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	const struct flow_action_entry *act;
@@ -387,7 +509,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 					FLOW_ACTION_HW_STATS_IMMEDIATE_BIT))
 		return -EOPNOTSUPP;
 
-	err = otto_tc_validate_flow_actions(rule);
+	err = otto_tc_validate_flow_actions(priv, rule, f->common.extack);
 	if (err)
 		return err;
 
@@ -418,6 +540,17 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			flow->rule.drop = true;
 			otto_tc_flow_bypass_all(flow);
 			return 0;
+
+		case FLOW_ACTION_POLICE:
+			dev_dbg(priv->dev, "action POLICE\n");
+			err = otto_tc_police_mtu_check(priv, ingress_port, act->police.mtu,
+						       f->common.extack);
+			if (err)
+				return err;
+			err = otto_tc_meter_get(priv, act, flow, f->common.extack);
+			if (err)
+				return err;
+			break;
 
 		case FLOW_ACTION_TRAP:
 			dev_dbg(priv->dev, "action TRAP\n");
@@ -922,6 +1055,8 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
+	if (flow->rule.meter_sel)
+		otto_tc_meter_put(priv, flow);
 
 	/* Readers may still hold an RCU-protected reference after the
 	 * object has been removed from the hash table.
@@ -1338,7 +1473,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_free;
 	}
 
-	err = otto_tc_add_flow(priv, f, flow);
+	err = otto_tc_add_flow(priv, f, flow, ingress_port);
 	if (err)
 		goto out_remove;
 
@@ -1390,6 +1525,8 @@ out_remove:
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
+	if (flow->rule.meter_sel)
+		otto_tc_meter_put(priv, flow);
 	/* published in tc_ht above; a concurrent reader may still hold a ref */
 	kfree_rcu(flow, rcu_head);
 	goto out_err;
@@ -1438,6 +1575,8 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
+	if (flow->rule.meter_sel)
+		otto_tc_meter_put(priv, flow);
 
 	kfree_rcu(flow, rcu_head);
 
@@ -1626,6 +1765,65 @@ static bool otto_tc_port_rate_police_validate(const struct flow_action_entry *ac
 		return false;
 
 	return true;
+}
+
+static u32 otto_tc_838x_meter_ctrl(int meter)
+{
+	return meter < 32 ? RTL838X_METER_CTRL_LO(meter) : RTL838X_METER_CTRL_HI(meter);
+}
+
+static int otto_tc_838x_meter_parse(const struct flow_action_entry *act,
+				    struct otto_meter_cfg *cfg, struct netlink_ext_ack *extack)
+{
+	u64 rate, rate_max, burst;
+
+	cfg->pkt = !!act->police.rate_pkt_ps;
+	if (cfg->pkt) {
+		rate = act->police.rate_pkt_ps;
+		rate_max = FIELD_MAX(RTL838X_METER_CTRL_RATE);
+		burst = act->police.burst_pkt;
+	} else {
+		rate = div_u64(act->police.rate_bytes_ps, OTTO_TC_POLICER_RATE_UNIT);
+		rate_max = RTL838X_METER_BYTE_RATE_MAX;
+		burst = act->police.burst / RTL838X_METER_BYTE_BURST_UNIT;
+	}
+
+	if (!rate || rate > rate_max || !burst || burst > RTL838X_METER_BURST_MAX) {
+		NL_SET_ERR_MSG_MOD(extack, "police: rate or burst out of range");
+		return -EINVAL;
+	}
+
+	cfg->rate = rate;
+	cfg->burst = burst;
+
+	return 0;
+}
+
+static int otto_tc_838x_meter_set(struct otto_dsa_priv *priv, int meter,
+				  const struct otto_meter_cfg *cfg, int slot)
+{
+	u32 val = FIELD_PREP(RTL838X_METER_CTRL_RATE, cfg->rate) | RTL838X_METER_CTRL_ENABLE;
+	u32 thr = cfg->pkt ? RTL838X_METER_PKT_LB_THR_CTRL : RTL838X_METER_BYTE_LB_THR_CTRL;
+	int shift = slot * 16, err;
+
+	/* two threshold groups per unit are shared by all meters */
+	err = regmap_update_bits(priv->map, thr, RTL838X_METER_BURST_MAX << shift,
+				 cfg->burst << shift);
+	if (err)
+		return err;
+
+	if (cfg->pkt)
+		val |= RTL838X_METER_CTRL_PKT_MODE;
+	if (slot)
+		val |= RTL838X_METER_CTRL_THRGRP;
+
+	return regmap_write(priv->map, otto_tc_838x_meter_ctrl(meter), val);
+}
+
+static void otto_tc_838x_meter_clear(struct otto_dsa_priv *priv, int meter)
+{
+	/* with DROP set a metered rule drops every frame */
+	regmap_write(priv->map, otto_tc_838x_meter_ctrl(meter), RTL838X_METER_CTRL_DROP);
 }
 
 static int otto_tc_930x_port_rate_police_add(struct dsa_switch *ds, int port,
@@ -2209,11 +2407,9 @@ int otto_tc_port_policer_add(struct dsa_switch *ds, int port,
 		return -EOPNOTSUPP;
 	}
 
-	/* Software drops every frame longer than the mtu of the rule, the limiter none */
-	if (police->mtu < dsa_to_port(ds, port)->user->mtu + VLAN_ETH_HLEN) {
-		NL_SET_ERR_MSG_MOD(extack, "the limiter does not drop frames by their length");
-		return -EOPNOTSUPP;
-	}
+	err = otto_tc_police_mtu_check(priv, port, police->mtu, extack);
+	if (err)
+		return err;
 
 	rate = div_u64(police->rate_bytes_ps, OTTO_TC_POLICER_RATE_UNIT);
 	if (!rate || rate > priv->tc->max_policer_rate) {
@@ -2807,6 +3003,9 @@ const struct otto_tc_cfg otto_tc_838x_cfg = {
 
 	.egress_shaper_set = otto_tc_838x_egress_shaper_set,
 	.port_policer_set = otto_tc_838x_port_policer_set,
+	.meter_parse = otto_tc_838x_meter_parse,
+	.meter_set = otto_tc_838x_meter_set,
+	.meter_clear = otto_tc_838x_meter_clear,
 };
 
 const struct otto_tc_cfg otto_tc_839x_cfg = {};
