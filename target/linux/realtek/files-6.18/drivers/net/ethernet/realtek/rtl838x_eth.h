@@ -325,6 +325,7 @@ struct rteth_cfg {
 	int cpu_port;
 	int max_mtu;
 	int rx_rings;
+	int rx_rings_used;
 	int tx_rx_enable;
 	int tx_trigger_mask;
 	bool cache_dma_if_ctrl;	/* only the driver writes its config bits */
