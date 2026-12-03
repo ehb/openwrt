@@ -51,6 +51,11 @@
 #define RTL821X_SRAM_ADDR		0x1b
 #define RTL821X_SRAM_DATA		0x1c
 
+#define RTL_PHYSR_MDI			BIT(1)	/* else MDI-X */
+#define RTL821X_PHYCR1			0x18
+#define RTL821X_PHYCR1_ALDPS_ENABLE	BIT(2)
+#define RTL821X_PHYCR1_MDI_MANUAL	BIT(9)
+#define RTL821X_PHYCR1_MDI		BIT(8)	/* with MDI_MANUAL, else MDI-X */
 #define RTL821X_PHYCR2			0x19
 #define RTL821X_PHYCR2_PHY_EEE_ENABLE	BIT(5)
 
@@ -1507,6 +1512,107 @@ static int rtl8214fc_cable_test_start(struct phy_device *phydev)
 	return rtl821x_cable_test_start(phydev);
 }
 
+/* Returns 1 if the crossover mode changed, 0 if not, or an error */
+static int rtl821x_config_mdix(struct phy_device *phydev)
+{
+	u16 mask = RTL821X_PHYCR1_MDI_MANUAL | RTL821X_PHYCR1_MDI, val;
+
+	switch (phydev->mdix_ctrl) {
+	case ETH_TP_MDI:
+		val = RTL821X_PHYCR1_MDI_MANUAL | RTL821X_PHYCR1_MDI;
+		break;
+	case ETH_TP_MDI_X:
+		val = RTL821X_PHYCR1_MDI_MANUAL;
+		break;
+	case ETH_TP_MDI_AUTO:
+		mask = RTL821X_PHYCR1_MDI_MANUAL;
+		val = 0;
+		break;
+	default:
+		return 0;
+	}
+
+	return phy_modify_paged_changed(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1, mask, val);
+}
+
+static int rtl8218b_int_config_aneg(struct phy_device *phydev)
+{
+	int ret;
+
+	ret = rtl821x_config_mdix(phydev);
+	if (ret < 0)
+		return ret;
+
+	return __genphy_config_aneg(phydev, ret);
+}
+
+static int rtl8218b_int_read_status(struct phy_device *phydev)
+{
+	int ret;
+
+	phydev->mdix = ETH_TP_MDI_INVALID;
+	ret = rtlgen_read_status(phydev);
+	if (ret || !phydev->link)
+		return ret;
+
+	ret = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL_PHYSR);
+	if (ret < 0)
+		return ret;
+
+	phydev->mdix = ret & RTL_PHYSR_MDI ? ETH_TP_MDI : ETH_TP_MDI_X;
+
+	return 0;
+}
+
+/* Link down power saving (ALDPS) has no interval: only the default and off */
+static int rtl821x_get_tunable(struct phy_device *phydev, struct ethtool_tunable *tuna,
+			       void *data)
+{
+	int val;
+
+	if (tuna->id != ETHTOOL_PHY_EDPD)
+		return -EOPNOTSUPP;
+
+	val = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1);
+	if (val < 0)
+		return val;
+
+	*(u16 *)data = val & RTL821X_PHYCR1_ALDPS_ENABLE ?
+		       ETHTOOL_PHY_EDPD_DFLT_TX_MSECS : ETHTOOL_PHY_EDPD_DISABLE;
+
+	return 0;
+}
+
+static int rtl821x_set_tunable(struct phy_device *phydev, struct ethtool_tunable *tuna,
+			       const void *data)
+{
+	u16 val;
+
+	if (tuna->id != ETHTOOL_PHY_EDPD)
+		return -EOPNOTSUPP;
+
+	switch (*(const u16 *)data) {
+	case ETHTOOL_PHY_EDPD_DFLT_TX_MSECS:
+		val = RTL821X_PHYCR1_ALDPS_ENABLE;
+		break;
+	case ETHTOOL_PHY_EDPD_DISABLE:
+		val = 0;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return phy_modify_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1,
+				RTL821X_PHYCR1_ALDPS_ENABLE, val);
+}
+
+static int rtl8218b_int_probe(struct phy_device *phydev)
+{
+	phydev->mdix_ctrl = ETH_TP_MDI_AUTO;
+
+	return rtl8218x_phy_probe(phydev);
+}
+
 static struct phy_driver rtl83xx_phy_driver[] = {
 	{
 		PHY_ID_MATCH_EXACT(PHY_ID_RTL8214C),
@@ -1566,13 +1672,16 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 	{
 		PHY_ID_MATCH_MODEL(PHY_ID_RTL8218B_I),
 		.name		= "Realtek RTL8218B (internal)",
+		.config_aneg	= rtl8218b_int_config_aneg,
 		.config_init	= rtl821x_config_init,
 		.features	= PHY_GBIT_FEATURES,
-		.probe		= rtl8218x_phy_probe,
+		.get_tunable	= rtl821x_get_tunable,
+		.probe		= rtl8218b_int_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
-		.read_status	= rtlgen_read_status,
+		.read_status	= rtl8218b_int_read_status,
 		.resume		= genphy_resume,
+		.set_tunable	= rtl821x_set_tunable,
 		.suspend	= genphy_suspend,
 		.write_mmd	= rtl821x_write_mmd,
 		.write_page	= rtl821x_write_page,
