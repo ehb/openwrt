@@ -415,6 +415,8 @@ struct rtldsa_config {
 	/* The PIE takes ingress tc flower rules */
 	bool pie_cls_flower;
 	bool pie_mirror_group;
+	/* Standalone ports VLAN-unaware, their addresses as host rows */
+	bool standalone_host_db;
 	u8 num_lag_ids;
 	u8 cpu_port;
 	u8 port_ignore;

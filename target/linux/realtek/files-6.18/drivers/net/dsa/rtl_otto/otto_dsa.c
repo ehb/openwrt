@@ -130,7 +130,8 @@ static void otto_dsa_port_set_salrn(struct otto_dsa_priv *priv,
 /* Unknown unicast is flooded to front ports only. See
  * otto_dsa_83xx_mc_pmasks_setup() and the 93xx L2_UNKN_UC_FLD_PMSK setup.
  *
- * A standalone port has no CPU-port FDB row for its own address. Trap its
+ * A standalone port may have no CPU-port FDB row for its own address (only
+ * RTL838x installs one, and only if its hash bucket has room). Trap its
  * lookup misses so the frame reaches the CPU and is not flooded to other
  * front ports. A bridged port forwards the miss. The bridge MAC is a static
  * CPU-port FDB row from assisted learning.
@@ -387,7 +388,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	}
 
 	priv->ports[port].bridged = true;
-	otto_vlan_port_untagged_set(priv, port);
+	otto_vlan_port_pvid_set(priv, port, priv->ports[port].pvid);
 
 	otto_dsa_update_port_member(priv, port, bridge.dev, true);
 
@@ -420,7 +421,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	}
 
 	priv->ports[port].bridged = false;
-	otto_vlan_port_untagged_set(priv, port);
+	otto_vlan_port_pvid_set(priv, port, priv->ports[port].pvid);
 
 	if (priv->r->set_static_move_action)
 		priv->r->set_static_move_action(priv, port, true);
@@ -542,6 +543,7 @@ static int otto_dsa_83xx_port_mdb_add(struct dsa_switch *ds, int port,
 	int err = 0, idx;
 	int vid = mdb->vid;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
+	bool host = priv->r->standalone_host_db && dsa_is_cpu_port(ds, port);
 	int mc_group;
 
 	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
@@ -555,6 +557,9 @@ static int otto_dsa_83xx_port_mdb_add(struct dsa_switch *ds, int port,
 		dev_dbg(priv->dev,
 			"%s: %pM might belong to an unsnoopable IP. ignore\n",
 			__func__, mdb->addr);
+		/* A standalone port's group is flooded to the CPU anyway */
+		if (priv->r->standalone_host_db && db.type == DSA_DB_PORT)
+			return 0;
 		return -EADDRNOTAVAIL;
 	}
 
@@ -578,6 +583,15 @@ static int otto_dsa_83xx_port_mdb_add(struct dsa_switch *ds, int port,
 			otto_dsa_83xx_setup_l2_mc_entry(&e, vid, mac, mc_group);
 			priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
 		}
+		goto out;
+	}
+
+	/* No host rows in the CAM, see otto_fdb_port_add(). A standalone
+	 * port's group is flooded to the CPU anyway.
+	 */
+	if (host) {
+		if (db.type != DSA_DB_PORT)
+			err = -ENOSPC;
 		goto out;
 	}
 
@@ -623,6 +637,7 @@ static int otto_dsa_83xx_port_mdb_del(struct dsa_switch *ds, int port,
 	int vid = mdb->vid;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	u64 portmask;
+	bool host = priv->r->standalone_host_db && dsa_is_cpu_port(ds, port);
 
 	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, vid);
 
@@ -639,6 +654,10 @@ static int otto_dsa_83xx_port_mdb_del(struct dsa_switch *ds, int port,
 	}
 
 	mutex_lock(&priv->reg_mutex);
+
+	/* Another database still needs the CPU port in the group */
+	if (host && otto_fdb_cpu_row_shared(ds, port, true, mdb->addr, mdb->vid, db))
+		goto out;
 
 	idx = otto_l2_find_hash_entry(priv, seed, true, &e);
 
@@ -1173,7 +1192,14 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 
 	priv->ds->dev = dev;
 	priv->ds->priv = priv;
-	priv->ds->needs_standalone_vlan_filtering = true;
+	/* With standalone_host_db, standalone ports are VLAN-unaware and share
+	 * VID 0 as their host database, so DSA installs their addresses
+	 * towards the CPU port.
+	 */
+	if (priv->r->standalone_host_db)
+		priv->ds->fdb_isolation = true;
+	else
+		priv->ds->needs_standalone_vlan_filtering = true;
 	priv->ds->ops = priv->r->switch_ops;
 	priv->ds->phylink_mac_ops = priv->r->phylink_mac_ops;
 	priv->ds->num_lag_ids = priv->r->num_lag_ids;

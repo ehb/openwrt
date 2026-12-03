@@ -20,6 +20,10 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
 int otto_fdb_nexthop_del(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 
+bool otto_fdb_cpu_row_shared(struct dsa_switch *ds, int port, bool mdb,
+			     const unsigned char *addr, u16 vid,
+			     const struct dsa_db db);
+
 void otto_fdb_dbgfs_init(struct otto_dsa_priv *priv);
 
 #endif /* _OTTO_FDB_H */

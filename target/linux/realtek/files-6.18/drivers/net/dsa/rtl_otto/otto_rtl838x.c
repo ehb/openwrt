@@ -113,6 +113,7 @@ const struct rtldsa_config rtldsa_838x_cfg = {
 	.l2_bucket_size = 4,
 	.n_mst = 64,
 	.num_lag_ids = 8,
+	.standalone_host_db = true,
 	.cpu_port = RTL838X_CPU_PORT,
 	.fib_entries = 8192,
 	.l2_uc_tbl = RTL8380_TBL_L2_UC,

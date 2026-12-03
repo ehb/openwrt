@@ -141,16 +141,24 @@ void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 	regmap_write(priv->map, priv->r->vlan_port_aft + (port << 2), aft);
 }
 
-static void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv,
-				    int port, int pvid)
+/*
+ * With standalone_host_db a standalone port is VLAN-unaware: every frame,
+ * tagged or not, is looked up in VID 0, where its host addresses are, and
+ * keeps its tag.
+ */
+void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv, int port, int pvid)
 {
+	bool unaware = priv->r->standalone_host_db && !priv->ports[port].bridged &&
+		       port != priv->r->cpu_port;
+	enum pbvlan_mode mode = unaware ? PBVLAN_MODE_ALL_PKT :
+					  PBVLAN_MODE_UNTAG_AND_PRITAG;
+	int hw_pvid = unaware ? 0 : pvid;
+
 	/* Set both inner and outer PVID of the port */
-	priv->r->vlan_port_pvid_set(priv, port, PBVLAN_TYPE_INNER, pvid);
-	priv->r->vlan_port_pvid_set(priv, port, PBVLAN_TYPE_OUTER, pvid);
-	priv->r->vlan_port_pvidmode_set(priv, port, PBVLAN_TYPE_INNER,
-					PBVLAN_MODE_UNTAG_AND_PRITAG);
-	priv->r->vlan_port_pvidmode_set(priv, port, PBVLAN_TYPE_OUTER,
-					PBVLAN_MODE_UNTAG_AND_PRITAG);
+	priv->r->vlan_port_pvid_set(priv, port, PBVLAN_TYPE_INNER, hw_pvid);
+	priv->r->vlan_port_pvid_set(priv, port, PBVLAN_TYPE_OUTER, hw_pvid);
+	priv->r->vlan_port_pvidmode_set(priv, port, PBVLAN_TYPE_INNER, mode);
+	priv->r->vlan_port_pvidmode_set(priv, port, PBVLAN_TYPE_OUTER, mode);
 
 	priv->ports[port].pvid = pvid;
 	otto_vlan_port_untagged_set(priv, port);

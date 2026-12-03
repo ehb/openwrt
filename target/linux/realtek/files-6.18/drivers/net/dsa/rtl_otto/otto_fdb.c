@@ -261,6 +261,64 @@ static void otto_fdb_uc_entry_setup(struct otto_l2_entry *e, int port,
 	u64_to_ether_addr(mac, e->mac);
 }
 
+static bool otto_fdb_db_equal(const struct dsa_db *a, const struct dsa_db *b)
+{
+	if (a->type != b->type)
+		return false;
+
+	switch (a->type) {
+	case DSA_DB_PORT:
+		return a->dp == b->dp;
+	case DSA_DB_BRIDGE:
+		return a->bridge.num == b->bridge.num;
+	default:
+		return false;
+	}
+}
+
+/*
+ * True if a database other than @db holds {@addr, @vid} on the CPU port, in
+ * its host addresses or, with @mdb, its groups. Unlike
+ * dsa_fdb_present_in_other_db() this ignores the type: standalone ports and a
+ * bridge with its MAC at VID 0 share the row {MAC, VID 0}.
+ */
+bool otto_fdb_cpu_row_shared(struct dsa_switch *ds, int port, bool mdb,
+			     const unsigned char *addr, u16 vid,
+			     const struct dsa_db db)
+{
+	struct dsa_port *dp = dsa_to_port(ds, port);
+	struct dsa_mac_addr *a;
+
+	lockdep_assert_held(&dp->addr_lists_lock);
+
+	list_for_each_entry(a, mdb ? &dp->mdbs : &dp->fdbs, list)
+		if (ether_addr_equal(a->addr, addr) && a->vid == vid &&
+		    !otto_fdb_db_equal(&a->db, &db))
+			return true;
+
+	return false;
+}
+
+/* Only fdb add writes static rows, and the CPU port does not learn */
+static bool otto_fdb_row_is_cpu(struct otto_dsa_priv *priv,
+				const struct otto_l2_entry *e)
+{
+	return e->valid && e->type == L2_UNICAST && e->is_static &&
+	       !e->is_trunk && e->port == priv->r->cpu_port;
+}
+
+static bool otto_fdb_row_is_user(struct otto_dsa_priv *priv,
+				 const struct otto_l2_entry *e)
+{
+	return e->valid && e->type == L2_UNICAST && e->is_static &&
+	       (e->is_trunk || (e->port != priv->r->cpu_port &&
+				e->port != priv->r->port_ignore));
+}
+
+/* Standalone ports share VID 0, their PVID, as one host database; the core
+ * hands their addresses over with that VID. A bridge keeps its VIDs, so two
+ * VLAN-aware bridges using the same VID share the {MAC, VID} rows, as before.
+ */
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
@@ -271,6 +329,13 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	int err = 0, idx;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int lag_group = otto_lag_find_group_from_port(priv, port);
+	bool host = priv->r->standalone_host_db && dsa_is_cpu_port(ds, port);
+
+	/* Standalone ports look up in VID 0 only, so rows for the VLANs
+	 * of their uppers would never be hit and only take hash slots.
+	 */
+	if (host && db.type == DSA_DB_PORT && vid)
+		return 0;
 
 	if (lag_group >= 0 && priv->r->prepare_lag_fdb) {
 		priv->r->prepare_lag_fdb(&e, lag_group);
@@ -285,6 +350,33 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 	mutex_lock(&priv->reg_mutex);
 
 	idx = otto_l2_find_hash_entry(priv, seed, false, &e);
+
+	/* First come: a host row and a static user port entry on the same
+	 * key do not replace each other.
+	 */
+	if (priv->r->standalone_host_db && !host && idx >= 0 &&
+	    otto_fdb_row_is_cpu(priv, &e)) {
+		err = -EBUSY;
+		goto out;
+	}
+
+	/* No room in the bucket (the CAM is never looked up, LUTCAM_EN in
+	 * L2_CTRL_0 stays off), or a user port has a static entry for the
+	 * key, which keeps it. A standalone port still opens: without a row
+	 * its lookup misses are trapped to the CPU, with a user entry its
+	 * frames follow that entry. A bridge needs the row and gets an error.
+	 */
+	if (host && (idx < 0 || otto_fdb_row_is_user(priv, &e))) {
+		if (db.type == DSA_DB_PORT) {
+			dev_warn_ratelimited(priv->dev,
+					     "host address %pM vid %u not installed: %s\n",
+					     addr, vid, idx < 0 ? "no hash slot" :
+					     "a port has a static entry for it");
+			goto out;
+		}
+		err = idx < 0 ? -ENOSPC : -EBUSY;
+		goto out;
+	}
 
 	/* Found an existing or empty entry */
 	if (idx >= 0) {
@@ -331,6 +423,11 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	int err = 0, idx;
 	u64 seed = priv->r->l2_hash_seed(mac, vid);
 	int lag_group = otto_lag_find_group_from_port(priv, port);
+	bool host = priv->r->standalone_host_db && dsa_is_cpu_port(ds, port);
+
+	/* See otto_fdb_port_add() */
+	if (host && db.type == DSA_DB_PORT && vid)
+		return 0;
 
 	if (lag_group >= 0 && priv->r->prepare_lag_fdb)
 		priv->r->prepare_lag_fdb(&e, lag_group);
@@ -339,7 +436,17 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 
 	mutex_lock(&priv->reg_mutex);
 
+	if (host && otto_fdb_cpu_row_shared(ds, port, false, addr, vid, db))
+		goto out;
+
 	idx = otto_l2_find_hash_entry(priv, seed, true, &e);
+
+	/* A host address releases only a CPU port row; a user port entry
+	 * whose add was refused leaves the host row alone.
+	 */
+	if (priv->r->standalone_host_db && idx >= 0 &&
+	    host != otto_fdb_row_is_cpu(priv, &e))
+		goto out;
 
 	if (idx >= 0) {
 		struct rtldsa_l2_uc *m = otto_fdb_uc_lookup(priv, idx);
@@ -363,6 +470,10 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		priv->r->write_l2_entry_using_hash(priv, idx >> 2, idx & 0x3, &e);
 		goto out;
 	}
+
+	/* Host rows are never in the CAM */
+	if (host)
+		goto out;
 
 	/* Check CAM for spillover from hash buckets */
 	idx = otto_l2_find_cam_entry(priv, seed, true, &e);
