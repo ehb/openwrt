@@ -23,6 +23,12 @@ struct tc_red_qopt_offload_params;
 #define RTL93XX_REMAP_DSCP_INTPRI_DSCP_MASK(index) \
 						(0x7 << RTL93XX_REMAP_DSCP_INTPRI_DSCP_OFFSET(index))
 
+/* RTL838x CPU priorities (= CPU queues) set by PIE rules; trapped BPDU/RMA
+ * frames get 7 in otto_qos_838x_init()
+ */
+#define OTTO_838X_CPU_PRIO_GROUP		2	/* broadcast and multicast */
+#define OTTO_838X_CPU_PRIO_ARP			3
+
 u32 otto_qos_838x_get_egress_rate(struct otto_dsa_priv *priv, int port);
 int otto_qos_838x_set_egress_rate(struct otto_dsa_priv *priv, int port, u32 rate);
 u32 otto_qos_839x_get_egress_rate(struct otto_dsa_priv *priv, int port);

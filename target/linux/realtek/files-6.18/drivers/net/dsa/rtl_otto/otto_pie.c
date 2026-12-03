@@ -10,6 +10,7 @@
 
 #include "otto_pie.h"
 #include "otto_dsa.h"
+#include "otto_qos.h"
 
 /* Packet Inspection Engine
  * pie_mutex serializes rule allocation, deletion and block configuration.
@@ -1023,13 +1024,54 @@ void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
 		clear_bit(idx, priv->pie_use_bm);
 }
 
+/* Fixed rules giving frames to the CPU their own CPU queue, in the last block.
+ * That block is a logical block of its own and reserved: a logical block
+ * yields one hit, so tc rules in other blocks keep their actions, and no other
+ * rule uses the CPU Priority action. The lowest index wins within the block.
+ */
+static void otto_pie_838x_cpu_prio_rules(struct otto_dsa_priv *priv)
+{
+	static const struct {
+		u8 dmac[ETH_ALEN], dmac_m[ETH_ALEN];
+		u16 ethertype, ethertype_m;
+		int prio;
+	} rules[] = {
+		/* 01-80-C2-00-00-0X (BPDU, EAPOL, LLDP): the CPU Priority action
+		 * would override their trap priority
+		 */
+		{ { 0x01, 0x80, 0xc2 }, { 0xff, 0xff, 0xff, 0xff, 0xff, 0xf0 }, 0, 0, -1 },
+		{ {}, {}, ETH_P_ARP, 0xffff, OTTO_838X_CPU_PRIO_ARP },
+		/* Broadcast and multicast */
+		{ { 0x01 }, { 0x01 }, 0, 0, OTTO_838X_CPU_PRIO_GROUP },
+	};
+	int idx = (priv->r->n_pie_blocks - 1) * PIE_BLOCK_SIZE;
+	struct pie_rule pr;
+
+	bitmap_set(priv->pie_use_bm, idx, PIE_BLOCK_SIZE);
+
+	for (int i = 0; i < ARRAY_SIZE(rules); i++) {
+		memset(&pr, 0, sizeof(pr));
+		pr.valid = true;
+		pr.tid_m = 0x3;	/* template 0: DMAC and EtherType */
+		memcpy(pr.dmac, rules[i].dmac, ETH_ALEN);
+		memcpy(pr.dmac_m, rules[i].dmac_m, ETH_ALEN);
+		pr.ethertype = rules[i].ethertype;
+		pr.ethertype_m = rules[i].ethertype_m;
+		pr.cpupri_sel = rules[i].prio >= 0;
+		pr.cpupri_data = rules[i].prio;
+		pr.id = idx + i;
+		otto_pie_838x_rule_write(priv, pr.id, &pr);
+	}
+	otto_pie_838x_lookup_enable(priv, idx);
+}
+
 /* Initializes the Packet Inspection Engine:
  * powers it up, enables default matching templates for all blocks
  * and clears all rules possibly installed by u-boot
  */
 void otto_pie_838x_init(struct otto_dsa_priv *priv)
 {
-	u32 template_selectors;
+	u32 template_selectors, group = 0;
 
 	mutex_init(&priv->pie_mutex);
 
@@ -1063,8 +1105,14 @@ void otto_pie_838x_init(struct otto_dsa_priv *priv)
 	for (int i = 1; i < priv->r->n_pie_blocks; i += 2)
 		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 
-	/* Group each pair of physical blocks together to a logical block */
-	regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
+	/* Group each pair of physical blocks together to a logical block; the
+	 * last pair stays split, its second block holds the CPU priority rules.
+	 */
+	for (int i = 0; i < priv->r->n_pie_blocks - 2; i += 2)
+		group |= BIT(i);
+	regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, group);
+
+	otto_pie_838x_cpu_prio_rules(priv);
 }
 
 /* RTL839X */
