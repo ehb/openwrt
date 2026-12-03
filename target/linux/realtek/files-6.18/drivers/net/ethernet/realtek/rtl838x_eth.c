@@ -90,6 +90,11 @@ static int rteth_free_skb(struct sk_buff **skb)
 	return 0;
 }
 
+static unsigned int rteth_rx_ring_len(struct rteth_ctrl *ctrl, int ring)
+{
+	return ring > 1 ? ctrl->cfg->rx_ring_len_prio : RTETH_RX_RING_SIZE;
+}
+
 static void rteth_83xx_enable_rx_irq(struct rteth_ctrl *ctrl, int ring)
 {
 	unsigned long flags;
@@ -310,9 +315,9 @@ static void rteth_93xx_set_hol(struct rteth_ctrl *ctrl)
 	 */
 	int max_frame_size = ctrl->dev->mtu + RTETH_FRAME_OVERHEAD;
 	int frags_per_pkt = DIV_ROUND_UP(max_frame_size, RTETH_SKB_FRAG_SIZE);
-	int cnt = min(RTETH_RX_RING_SIZE / frags_per_pkt, 0x3ff);
 
 	for (int ring = 0; ring < ctrl->cfg->rx_rings_used; ring++) {
+		int cnt = min(rteth_rx_ring_len(ctrl, ring) / frags_per_pkt, 0x3ff);
 		int shift = (ring % 3) * 10;
 		int reg = (ring / 3) * 4;
 
@@ -680,7 +685,8 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 		ctrl->create_skb = rteth_create_skb_unaligned;
 
 	for (int r = 0; r < ctrl->cfg->rx_rings_used; r++) {
-		for (int i = 0; i < RTETH_RX_RING_SIZE; i++) {
+		ctrl->rx_info[r].len = rteth_rx_ring_len(ctrl, r);
+		for (int i = 0; i < ctrl->rx_info[r].len; i++) {
 			frag = &ctrl->rx_data[r].frag[i];
 			page = page_pool_dev_alloc_frag(ctrl->rx_info[r].pool,
 							&offset, RTETH_PPOOL_FRAG_SIZE);
@@ -709,7 +715,7 @@ static int rteth_setup_ring_buffer(struct rteth_ctrl *ctrl)
 		ctrl->rx_info[r].slot = 0;
 		ctrl->rx_info[r].skb = NULL;
 		ctrl->rx_info[r].more = false;
-		ctrl->rx_data[r].ring[RTETH_RX_RING_SIZE - 1] |= RTETH_RING_WRAP;
+		ctrl->rx_data[r].ring[ctrl->rx_info[r].len - 1] |= RTETH_RING_WRAP;
 	}
 
 	for (int r = 0; r < RTETH_TX_RINGS; r++) {
@@ -1323,7 +1329,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 recycle:
 		dma_wmb();
 		rx_data->ring[slot] = packet_dma | RTETH_RING_OWN_HW;
-		rx_info->slot = (slot + 1) % RTETH_RX_RING_SIZE;
+		rx_info->slot = (slot + 1) % rx_info->len;
 	}
 
 	spin_lock(&ctrl->rx_lock);
@@ -1557,6 +1563,7 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.max_mtu		= RTETH_838X_MAX_FRAME - RTETH_FRAME_OVERHEAD,
 	.rx_rings		= 8,
 	.rx_rings_used		= 2,
+	.rx_ring_len_prio	= RTETH_RX_RING_SIZE,
 	.tx_rx_enable		= 0xc,
 	.tx_trigger_mask	= BIT(1),
 	.mac_l2_port_ctrl	= RTETH_838X_MAC_L2_PORT_CTRL,
@@ -1596,6 +1603,7 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.max_mtu		= RTETH_839X_MAX_FRAME - RTETH_FRAME_OVERHEAD,
 	.rx_rings		= 8,
 	.rx_rings_used		= 2,
+	.rx_ring_len_prio	= RTETH_RX_RING_SIZE,
 	.tx_rx_enable		= 0xc,
 	.tx_trigger_mask	= BIT(1),
 	.mac_l2_port_ctrl	= RTETH_839X_MAC_L2_PORT_CTRL,
@@ -1632,6 +1640,7 @@ static const struct rteth_cfg rteth_930x_cfg = {
 	.max_mtu		= RTETH_930X_MAX_FRAME - RTETH_FRAME_OVERHEAD,
 	.rx_rings		= 32,
 	.rx_rings_used		= 2,
+	.rx_ring_len_prio	= RTETH_RX_RING_SIZE,
 	.tx_rx_enable		= 0x30,
 	.tx_trigger_mask	= GENMASK(3, 2),
 	.mac_l2_port_ctrl	= RTETH_930X_MAC_L2_PORT_CTRL,
@@ -1670,6 +1679,7 @@ static const struct rteth_cfg rteth_931x_cfg = {
 	.max_mtu		= RTETH_931X_MAX_FRAME - RTETH_FRAME_OVERHEAD,
 	.rx_rings		= 32,
 	.rx_rings_used		= 2,
+	.rx_ring_len_prio	= RTETH_RX_RING_SIZE,
 	.tx_rx_enable		= 0x30,
 	.tx_trigger_mask	= GENMASK(3, 2),
 	.mac_l2_port_ctrl	= RTETH_931X_MAC_L2_PORT_CTRL,
