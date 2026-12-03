@@ -2,6 +2,7 @@
 
 #include <net/dcbnl.h>
 #include <net/dsa.h>
+#include <linux/bitfield.h>
 #include <net/pkt_cls.h>
 #include <linux/delay.h>
 #include <linux/regmap.h>
@@ -18,12 +19,16 @@
 #define RTL839X_QM_INTPRI2QID_CTRL(q)		(0x1110 + (q << 2))
 #define RTL839X_QM_PORT_QNUM(p)			(0x1130 + (((p / 10) << 2)))
 #define RTL839X_PRI_SEL_PORT_PRI(p)		(0x10A8 + (((p / 10) << 2)))
-#define RTL838X_QM_PKT2CPU_INTPRI_MAP		(0x5F10)
 #define RTL839X_QM_PKT2CPU_INTPRI_MAP		(0x1154)
 #define RTL838X_PRI_SEL_TBL_CTRL(i)		(0x5FD8 + (((i) << 2)))
 #define RTL839X_PRI_SEL_TBL_CTRL(i)		(0x10D0 + (((i) << 2)))
+#define RTL838X_QM_PKT2CPU_INTPRI_0		(0x5F04)
 #define RTL838X_QM_PKT2CPU_INTPRI_1		(0x5F08)
+#define   RTL838X_QM_PKT2CPU_INTPRI_1_RMA	GENMASK(2, 0)
 #define RTL838X_QM_PKT2CPU_INTPRI_2		(0x5F0C)
+#define   RTL838X_QM_PKT2CPU_INTPRI_2_UNKNOWN_DA	GENMASK(11, 9)
+#define   RTL838X_QM_PKT2CPU_INTPRI_2_SPECIAL_TRAP	GENMASK(5, 3)
+#define   RTL838X_QM_PKT2CPU_INTPRI_2_ROUT_EXCEPT	GENMASK(2, 0)
 #define RTL839X_OAM_CTRL			(0x2100)
 #define RTL839X_OAM_PORT_ACT_CTRL(p)		(0x2104 + (((p) << 2)))
 #define RTL839X_RMK_PORT_DEI_TAG_CTRL(p)	(0x6A9C + (((p >> 5) << 2)))
@@ -247,7 +252,6 @@ static void otto_qos_83xx_setup_prio2queue_cpu_matrix(struct otto_dsa_priv *priv
 static void otto_qos_838x_setup_default_prio2queue(struct otto_dsa_priv *priv)
 {
 	otto_qos_838x_setup_prio2queue_matrix(priv, otto_qos_max_available_queue);
-	otto_qos_83xx_setup_prio2queue_cpu_matrix(priv, RTL838X_QM_PKT2CPU_INTPRI_MAP);
 }
 
 static void otto_qos_839x_setup_default_prio2queue(struct otto_dsa_priv *priv)
@@ -443,10 +447,17 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(priv->r->cpu_port),
 			  BIT(11), BIT(11));
 
-	/* Give special trap frames priority 7 (BPDUs) and routing exceptions: */
-	regmap_write_bits(priv->map, RTL838X_QM_PKT2CPU_INTPRI_2, (7 << 3) | 7, (7 << 3) | 7);
-	/* Give RMA frames priority 7: */
-	regmap_write_bits(priv->map, RTL838X_QM_PKT2CPU_INTPRI_1, 7, 7);
+	/* CPU priority (= CPU queue) per trap reason: RMA frames, special traps
+	 * (BPDUs) and routing exceptions 7, an unknown unicast destination 1, all
+	 * others 0. The priority of forwarded frames is up to the ethernet driver.
+	 */
+	regmap_write(priv->map, RTL838X_QM_PKT2CPU_INTPRI_0, 0);
+	regmap_write(priv->map, RTL838X_QM_PKT2CPU_INTPRI_1,
+		     FIELD_PREP(RTL838X_QM_PKT2CPU_INTPRI_1_RMA, 7));
+	regmap_write(priv->map, RTL838X_QM_PKT2CPU_INTPRI_2,
+		     FIELD_PREP(RTL838X_QM_PKT2CPU_INTPRI_2_UNKNOWN_DA, 1) |
+		     FIELD_PREP(RTL838X_QM_PKT2CPU_INTPRI_2_SPECIAL_TRAP, 7) |
+		     FIELD_PREP(RTL838X_QM_PKT2CPU_INTPRI_2_ROUT_EXCEPT, 7));
 }
 
 void otto_qos_839x_init(struct otto_dsa_priv *priv)
