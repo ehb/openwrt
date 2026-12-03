@@ -277,6 +277,7 @@ struct rteth_rx_info {
 	struct page_pool	*pool;
 	struct sk_buff		*skb; /* unprocessed SKB from last receive loop */
 	bool			more; /* last RX descriptor indicated a continuation */
+	unsigned int		len;
 	struct page		*page[RTETH_RX_RING_SIZE];
 	unsigned int		offset[RTETH_RX_RING_SIZE];
 };
@@ -321,6 +322,7 @@ struct rteth_cfg {
 	int max_mtu;
 	int rx_rings;
 	int rx_rings_used;
+	int rx_ring_len_prio;
 	int tx_rx_enable;
 	int tx_trigger_mask;
 	bool cache_dma_if_ctrl;	/* only the driver writes its config bits */
