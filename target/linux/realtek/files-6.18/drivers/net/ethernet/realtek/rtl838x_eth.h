@@ -25,8 +25,6 @@
 #define RTETH_838X_MAC_FORCE_MODE_CTRL		(0xa104 + RTETH_838X_CPU_PORT * 4)
 #define RTETH_838X_MAC_L2_PORT_CTRL		(0xd560 + RTETH_838X_CPU_PORT * 128)
 #define RTETH_838X_QM_PKT2CPU_INTPRI_MAP	(0x5f10)
-#define RTETH_838X_QM_PKT2CPU_INTPRI_0		(0x5f04)
-#define RTETH_838X_QM_PKT2CPU_INTPRI_CNT	3
 #define RTETH_838X_RMA_CTRL_0			(0x4300)
 #define RTETH_838X_RMA_CTRL_0_SLOW_TRAP		(2 << 2)
 #define RTETH_838X_RMA_CTRL_1			(0x4304)
@@ -197,7 +195,8 @@
 
 #define RTETH_RX_ALIGN_LEN			96
 #define RTETH_RX_RING_SIZE			128
-#define RTETH_RX_RINGS				2
+#define RTETH_RX_RINGS				8
+#define RTETH_RX_RING_SIZE_PRIO			64
 #define RTETH_TX_RING_SIZE			16
 #define RTETH_TX_RINGS				2
 #define RTETH_TX_TRIGGER(ctrl, ring)		((0x16 >> ring) & ctrl->cfg->tx_trigger_mask)
@@ -305,6 +304,7 @@ struct rteth_cfg {
 	int rx_rings;
 	int rx_rings_used;
 	int rx_ring_len_prio;
+	bool rx_fwd_ring0;
 	int tx_rx_enable;
 	int tx_trigger_mask;
 	int mac_l2_port_ctrl;

@@ -340,16 +340,17 @@ static void rteth_setup_cpu_rx_rings(struct rteth_ctrl *ctrl)
 	 * - Switching queue/priority to CPU queue mapping (RTL83xx)
 	 * - Reason (why it is sent to CPU) to CPU queue mapping (all devices)
 	 *
-	 * With only low performance CPUs there is not much benefit of using all of these
-	 * queues in parallel. Especially because each queue needs buffer space. To keep
-	 * the queue limit simple, just write the desired CPU queue in a round robin style
-	 * to the registers.
+	 * Each queue needs buffer space, so most SoCs use only rx_rings_used queues and
+	 * map the priorities onto them round robin. RTL838x uses all eight: forwarded
+	 * frames go to queue 0, trapped frames to the queue of the priority the DSA
+	 * driver sets for their reason.
 	 */
 
 	if (ctrl->cfg->qm_pkt2cpu_intpri_map) {
 		for (int priority = 0; priority < 8; priority++) {
 			int reg = ctrl->cfg->qm_pkt2cpu_intpri_map;
-			int ring = priority % ctrl->cfg->rx_rings_used;
+			int ring = ctrl->cfg->rx_fwd_ring0 ?
+				   0 : priority % ctrl->cfg->rx_rings_used;
 			int shift = priority * 3;
 
 			regmap_update_bits(ctrl->map, reg, 0x7 << shift, ring << shift);
@@ -1539,14 +1540,13 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.cpu_port		= RTETH_838X_CPU_PORT,
 	.max_mtu		= RTETH_838X_MAX_FRAME - RTETH_FRAME_OVERHEAD,
 	.rx_rings		= 8,
-	.rx_rings_used		= 2,
-	.rx_ring_len_prio	= RTETH_RX_RING_SIZE,
+	.rx_rings_used		= RTETH_RX_RINGS,
+	.rx_ring_len_prio	= RTETH_RX_RING_SIZE_PRIO,
+	.rx_fwd_ring0		= true,
 	.tx_rx_enable		= 0xc,
 	.tx_trigger_mask	= BIT(1),
 	.mac_l2_port_ctrl	= RTETH_838X_MAC_L2_PORT_CTRL,
 	.qm_pkt2cpu_intpri_map	= RTETH_838X_QM_PKT2CPU_INTPRI_MAP,
-	.qm_rsn2cpuqid_ctrl	= RTETH_838X_QM_PKT2CPU_INTPRI_0,
-	.qm_rsn2cpuqid_cnt	= RTETH_838X_QM_PKT2CPU_INTPRI_CNT,
 	.dma_if_ctrl		= RTETH_838X_DMA_IF_CTRL,
 	.dma_if_intr_sts	= RTETH_838X_DMA_IF_INTR_STS,
 	.dma_if_intr_msk	= RTETH_838X_DMA_IF_INTR_MSK,
