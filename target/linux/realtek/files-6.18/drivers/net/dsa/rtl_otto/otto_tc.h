@@ -25,6 +25,12 @@ int otto_tc_838x_meter_parse(const struct flow_action_entry *act, struct otto_me
 int otto_tc_838x_meter_set(struct otto_dsa_priv *priv, int meter,
 			   const struct otto_meter_cfg *cfg, int slot);
 void otto_tc_838x_meter_clear(struct otto_dsa_priv *priv, int meter);
+int otto_tc_838x_port_rate_police_add(struct dsa_switch *ds, int port,
+				      const struct flow_action_entry *act,
+				      bool ingress);
+int otto_tc_838x_port_rate_police_del(struct dsa_switch *ds, int port,
+				      struct flow_cls_offload *cls,
+				      bool ingress);
 int otto_tc_930x_port_rate_police_add(struct dsa_switch *ds, int port,
 				      const struct flow_action_entry *act,
 				      bool ingress);
