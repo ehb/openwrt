@@ -210,6 +210,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.get_egress_rate = otto_qos_838x_get_egress_rate,
 	.set_egress_rate = otto_qos_838x_set_egress_rate,
 	.qos_init = otto_qos_838x_init,
+	.cpu_flood_pps_set = otto_qos_838x_cpu_flood_pps_set,
 	.lag_set_distribution_algorithm = otto_lag_838x_set_distribution_algorithm,
 	.lag_set_port_members = otto_lag_83xx_set_port_members,
 	.lag_setup_algomask = otto_lag_83xx_setup_algomask,

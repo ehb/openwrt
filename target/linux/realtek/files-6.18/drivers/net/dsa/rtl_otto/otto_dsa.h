@@ -549,6 +549,7 @@ struct otto_dsa_cfg {
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
 	void (*qos_init)(struct otto_dsa_priv *priv);
+	int (*cpu_flood_pps_set)(struct otto_dsa_priv *priv, u32 pps);
 	int (*trk_mbr_ctr)(int group);
 	void (*lag_switch_init)(struct otto_dsa_priv *priv);
 	void (*prepare_lag_fdb)(struct otto_l2_entry *e, int lag_group);
@@ -621,6 +622,8 @@ struct otto_dsa_priv {
 	struct delayed_work drops_work;
 	struct workqueue_struct *wq;
 	bool eee_enabled;
+	/** @cpu_flood_pps: devlink parameter cpu_flood_pps, 0 if unlimited */
+	u32 cpu_flood_pps;
 	unsigned long mc_group_bm[MAX_MC_GROUPS >> 5];
 	struct rhashtable tc_ht;
 	bool tc_initialized;

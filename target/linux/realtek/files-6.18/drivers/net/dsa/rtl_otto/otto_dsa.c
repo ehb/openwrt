@@ -135,6 +135,59 @@ static void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 	priv->r->l2_set_uc_lm_act(priv, port, action);
 }
 
+enum otto_dsa_devlink_param_id {
+	OTTO_DSA_DEVLINK_PARAM_ID_BASE = DEVLINK_PARAM_GENERIC_ID_MAX,
+	OTTO_DSA_DEVLINK_PARAM_ID_CPU_FLOOD_PPS,
+};
+
+static const struct devlink_param otto_dsa_devlink_params[] = {
+	DSA_DEVLINK_PARAM_DRIVER(OTTO_DSA_DEVLINK_PARAM_ID_CPU_FLOOD_PPS,
+				 "cpu_flood_pps", DEVLINK_PARAM_TYPE_U32,
+				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
+};
+
+static int otto_dsa_devlink_param_get(struct dsa_switch *ds, u32 id,
+				      struct devlink_param_gset_ctx *ctx)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+
+	if (id != OTTO_DSA_DEVLINK_PARAM_ID_CPU_FLOOD_PPS)
+		return -EOPNOTSUPP;
+
+	ctx->val.vu32 = priv->cpu_flood_pps;
+
+	return 0;
+}
+
+static int otto_dsa_devlink_param_set(struct dsa_switch *ds, u32 id,
+				      struct devlink_param_gset_ctx *ctx)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	int err;
+
+	if (id != OTTO_DSA_DEVLINK_PARAM_ID_CPU_FLOOD_PPS)
+		return -EOPNOTSUPP;
+
+	err = priv->r->cpu_flood_pps_set(priv, ctx->val.vu32);
+	if (!err)
+		priv->cpu_flood_pps = ctx->val.vu32;
+
+	return err;
+}
+
+static void otto_dsa_83xx_teardown(struct dsa_switch *ds)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+
+	if (!priv->r->cpu_flood_pps_set)
+		return;
+
+	dsa_devlink_params_unregister(ds, otto_dsa_devlink_params,
+				      ARRAY_SIZE(otto_dsa_devlink_params));
+	if (!priv->r->cpu_flood_pps_set(priv, 0))
+		priv->cpu_flood_pps = 0;
+}
+
 static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 {
 	struct otto_dsa_priv *priv = ds->priv;
@@ -195,6 +248,10 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 		if (err)
 			return err;
 	}
+
+	if (priv->r->cpu_flood_pps_set)
+		return dsa_devlink_params_register(ds, otto_dsa_devlink_params,
+						   ARRAY_SIZE(otto_dsa_devlink_params));
 
 	return 0;
 }
@@ -543,6 +600,9 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
 	.setup			= otto_dsa_83xx_setup,
+	.teardown		= otto_dsa_83xx_teardown,
+	.devlink_param_get	= otto_dsa_devlink_param_get,
+	.devlink_param_set	= otto_dsa_devlink_param_set,
 
 	.phylink_get_caps	= otto_mac_phylink_get_caps,
 
