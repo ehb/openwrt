@@ -678,6 +678,7 @@ const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.port_bridge_flags	= otto_dsa_port_bridge_flags,
 	.port_set_host_flood	= otto_dsa_port_set_host_flood,
 
+	.port_setup_tc		= otto_tc_port_setup_tc,
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
 	.cls_flower_stats	= otto_tc_cls_flower_stats,
