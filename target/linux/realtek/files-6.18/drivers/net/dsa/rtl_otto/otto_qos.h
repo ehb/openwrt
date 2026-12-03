@@ -38,6 +38,7 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv);
 void otto_qos_839x_init(struct otto_dsa_priv *priv);
 void otto_qos_930x_init(struct otto_dsa_priv *priv);
 void otto_qos_931x_init(struct otto_dsa_priv *priv);
+int otto_qos_838x_cpu_flood_pps_set(struct otto_dsa_priv *priv, u32 pps);
 void otto_qos_930x_queue_sched_set(struct otto_dsa_priv *priv, int port, int queue, u32 weight,
 				   bool strict);
 void otto_qos_931x_queue_sched_set(struct otto_dsa_priv *priv, int port, int queue, u32 weight,

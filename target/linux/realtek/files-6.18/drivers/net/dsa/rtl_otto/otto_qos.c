@@ -39,6 +39,11 @@
 #define RTL838X_SCHED_P_TYPE_CTRL(p)		(0xC04C + (((p) << 7)))
 #define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
+#define RTL838X_SCHED_CTRL			(0xB980)
+#define   RTL838X_SCHED_CTRL_P28_LB_MODE_PPS	BIT(1)
+#define RTL838X_SCHED_Q_EGR_RATE_CTRL(p, q)	(0xC00C + ((p) << 7) + ((q) << 2))
+#define   RTL838X_SCHED_Q_EGR_RATE		GENMASK(17, 0)
+#define   RTL838X_SCHED_P_TYPE_WRR		BIT(0)
 
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))
 #define RTL931X_PRI_SEL_TBL_CTRL(group)		(0x9074 + ((group) * 8))
@@ -399,6 +404,38 @@ out:
 	mutex_unlock(&priv->reg_mutex);
 	if (err)
 		dev_err(priv->dev, "Failed to set queue weights on port %d: %d\n", port, err);
+}
+
+/* Limit the CPU queue of flooded frames (see the fixed PIE rules) to @pps
+ * packets per second, 0 removes the limit. The packet mode and WRR (which the
+ * packet mode needs) only apply to the CPU port.
+ */
+int otto_qos_838x_cpu_flood_pps_set(struct otto_dsa_priv *priv, u32 pps)
+{
+	int cpu = priv->r->cpu_port, q = OTTO_838X_CPU_PRIO_GROUP;
+	int err;
+
+	if (pps > FIELD_MAX(RTL838X_SCHED_Q_EGR_RATE))
+		return -ERANGE;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	if (!pps) {
+		err = regmap_clear_bits(priv->map, RTL838X_SCHED_LB_CTRL(cpu), BIT(q));
+		err = err ?: regmap_write(priv->map, RTL838X_SCHED_Q_EGR_RATE_CTRL(cpu, q),
+					  RTL838X_SCHED_Q_EGR_RATE);
+		err = err ?: regmap_clear_bits(priv->map, RTL838X_SCHED_CTRL,
+					       RTL838X_SCHED_CTRL_P28_LB_MODE_PPS);
+		return err ?: regmap_clear_bits(priv->map, RTL838X_SCHED_P_TYPE_CTRL(cpu),
+						RTL838X_SCHED_P_TYPE_WRR);
+	}
+
+	err = regmap_set_bits(priv->map, RTL838X_SCHED_P_TYPE_CTRL(cpu), RTL838X_SCHED_P_TYPE_WRR);
+	err = err ?: regmap_set_bits(priv->map, RTL838X_SCHED_CTRL,
+				     RTL838X_SCHED_CTRL_P28_LB_MODE_PPS);
+	err = err ?: regmap_write(priv->map, RTL838X_SCHED_Q_EGR_RATE_CTRL(cpu, q),
+				  FIELD_PREP(RTL838X_SCHED_Q_EGR_RATE, pps));
+	return err ?: regmap_set_bits(priv->map, RTL838X_SCHED_LB_CTRL(cpu), BIT(q));
 }
 
 void otto_qos_838x_init(struct otto_dsa_priv *priv)
