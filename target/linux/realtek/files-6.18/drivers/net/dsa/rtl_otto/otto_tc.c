@@ -43,6 +43,11 @@ struct rtl83xx_flow {
 #define RTL838X_METER_BYTE_BURST_UNIT		128
 #define RTL838X_METER_BURST_MAX			GENMASK(15, 0)
 
+#define RTL838X_IGR_BWCTRL_LB_CTRL(port)	(0xABE0 + ((port) * 4))
+#define RTL838X_IGR_BWCTRL_LB_CTRL_P_LB_EN	BIT(0)
+#define RTL838X_IGR_BWCTRL_P_RATE(port)		(0xAC58 + ((port) * 4))
+#define RTL838X_IGR_BWCTRL_P_RATE_MAX		GENMASK(15, 0)
+
 #define RTL930X_BANDWIDTH_CTRL_EGRESS(port)	(0x7660 + (port * 16))
 #define RTL930X_BANDWIDTH_CTRL_INGRESS(port)	(0x8068 + (port * 4))
 #define RTL930X_BANDWIDTH_CTRL_QUEUE_SET0(port, queue) \
@@ -997,6 +1002,41 @@ void otto_tc_838x_meter_clear(struct otto_dsa_priv *priv, int meter)
 {
 	/* with DROP set a metered rule drops every frame */
 	regmap_write(priv->map, otto_tc_838x_meter_ctrl(meter), RTL838X_METER_CTRL_DROP);
+}
+
+int otto_tc_838x_port_rate_police_add(struct dsa_switch *ds, int port,
+				      const struct flow_action_entry *act,
+				      bool ingress)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	u64 rate;
+	int err;
+
+	if (!ingress || act->police.peakrate_bytes_ps || act->police.avrate ||
+	    act->police.overhead)
+		return -EOPNOTSUPP;
+
+	/* rate has unit 16000 bit, 0 blocks the port */
+	rate = div_u64(act->police.rate_bytes_ps, 2000);
+	if (!rate || rate > RTL838X_IGR_BWCTRL_P_RATE_MAX)
+		return -EINVAL;
+
+	err = regmap_write(priv->map, RTL838X_IGR_BWCTRL_P_RATE(port), rate);
+	if (err)
+		return err;
+
+	return regmap_set_bits(priv->map, RTL838X_IGR_BWCTRL_LB_CTRL(port),
+			       RTL838X_IGR_BWCTRL_LB_CTRL_P_LB_EN);
+}
+
+int otto_tc_838x_port_rate_police_del(struct dsa_switch *ds, int port,
+				      struct flow_cls_offload *cls,
+				      bool ingress)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+
+	return regmap_clear_bits(priv->map, RTL838X_IGR_BWCTRL_LB_CTRL(port),
+				 RTL838X_IGR_BWCTRL_LB_CTRL_P_LB_EN);
 }
 
 int otto_tc_930x_port_rate_police_add(struct dsa_switch *ds, int port,
