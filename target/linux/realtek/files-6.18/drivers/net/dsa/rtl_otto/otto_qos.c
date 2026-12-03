@@ -11,8 +11,6 @@
 #include "otto_qos.h"
 #include "otto_dsa.h"
 
-#define RTL838X_SCHED_P_EGR_RATE_CTRL(p)	(0xC008 + (((p) << 7)))
-
 /* QoS */
 #define RTL838X_QM_INTPRI2QID_CTRL		(0x5F00)
 #define RTL839X_QM_INTPRI2QID_CTRL(q)		(0x1110 + (q << 2))
@@ -37,7 +35,6 @@
 #define RTL838X_RMK_IPRI_CTRL			(0xA460)
 #define RTL838X_RMK_OPRI_CTRL			(0xA464)
 #define RTL838X_SCHED_P_TYPE_CTRL(p)		(0xC04C + (((p) << 7)))
-#define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
 
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))

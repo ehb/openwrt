@@ -9,6 +9,13 @@ struct dsa_switch;
 struct otto_dsa_priv;
 struct tc_red_qopt_offload_params;
 
+#define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
+#define RTL838X_SCHED_P_EGR_RATE_CTRL(p)	(0xC008 + (((p) << 7)))
+/* SCHED_LB_THR.WFQ_LB_SIZE, the bucket of the port rate of a WFQ port, shared by all
+ * ports; the driver leaves it at its reset value
+ */
+#define RTL838X_SCHED_WFQ_LB_SIZE		1080
+
 #define RTL930X_PORT_TBL_IDX_CTRL(port)		(0x9B20 + (((port) / 16) * 4))
 #define RTL931X_PORT_TBL_IDX_CTRL(port)		(0x9064 + (((port) / 16) * 4))
 #define RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port) \
