@@ -28,6 +28,7 @@
 #include "otto_mac.h"
 #include "otto_mirror.h"
 #include "otto_dsa.h"
+#include "leds.h"
 #include "otto_pie.h"
 #include "otto_qos.h"
 #include "otto_stats.h"
@@ -182,6 +183,8 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 
 	otto_dsa_port_set_salrn(priv, priv->r->cpu_port, false);
 	ds->assisted_learning_on_cpu_port = true;
+
+	otto_leds_init(priv, priv->dev->of_node);
 
 	/* Make sure all frames sent to the switch's MAC are trapped to the CPU-port
 	 *  0: FWD, 1: DROP, 2: TRAP2CPU

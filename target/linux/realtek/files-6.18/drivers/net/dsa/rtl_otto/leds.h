@@ -4,16 +4,21 @@
 #define _OTTO_LEDS_H
 
 #include <linux/kconfig.h>
+#include <linux/types.h>
 
 struct device_node;
 struct otto_dsa_priv;
 
-#if IS_ENABLED(CONFIG_NET_DSA_RTL83XX_LEDS)
-void rtldsa_930x_sw_leds_init(struct otto_dsa_priv *priv,
-			      struct device_node *node);
+#if IS_ENABLED(CONFIG_NET_DSA_OTTO_LEDS)
+void otto_leds_init(struct otto_dsa_priv *priv, struct device_node *parent);
+void otto_leds_link(struct otto_dsa_priv *priv, int port, bool up);
 #else
-static inline void rtldsa_930x_sw_leds_init(struct otto_dsa_priv *priv,
-					    struct device_node *node)
+static inline void otto_leds_init(struct otto_dsa_priv *priv,
+				  struct device_node *parent)
+{
+}
+
+static inline void otto_leds_link(struct otto_dsa_priv *priv, int port, bool up)
 {
 }
 #endif

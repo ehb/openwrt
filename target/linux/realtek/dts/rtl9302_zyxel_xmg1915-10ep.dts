@@ -34,7 +34,7 @@
 	 * firmware takes those over as well and shows the PD class: yellow for
 	 * 802.3af, green for 802.3at, blue for 802.3bt.
 	 */
-	software-leds {
+	leds {
 		led@17,1 {
 			reg = <23 1>;
 			color = <LED_COLOR_ID_BLUE>;

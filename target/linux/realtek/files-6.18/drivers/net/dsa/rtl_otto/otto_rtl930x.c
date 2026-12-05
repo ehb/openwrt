@@ -388,7 +388,7 @@ static void rtl930x_led_init(struct otto_dsa_priv *priv)
 		dev_dbg(dev, "%08x: %08x\n", 0xbb00cc00 + i * 4,
 			rtl930x_read_debug_reg(priv, 0xcc00 + i * 4));
 
-	rtldsa_930x_sw_leds_init(priv, node);
+	otto_leds_init(priv, node);
 }
 
 const struct otto_dsa_cfg otto_dsa_930x_cfg = {
