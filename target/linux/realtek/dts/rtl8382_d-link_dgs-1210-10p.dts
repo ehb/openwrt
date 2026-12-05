@@ -129,6 +129,8 @@
 &phy15 { pses = <&pse_pi0>; };
 
 &switch0 {
+	realtek,led-bicolor;
+
 	ethernet-ports {
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -168,6 +170,126 @@
 				speed = <1000>;
 				full-duplex;
 			};
+		};
+	};
+};
+
+&port8 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <1>;
+			linux,default-trigger = "pse-serial0-0:port7:delivering";
+		};
+	};
+};
+
+&port9 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <2>;
+			linux,default-trigger = "pse-serial0-0:port6:delivering";
+		};
+	};
+};
+
+&port10 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <3>;
+			linux,default-trigger = "pse-serial0-0:port5:delivering";
+		};
+	};
+};
+
+&port11 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <4>;
+			linux,default-trigger = "pse-serial0-0:port4:delivering";
+		};
+	};
+};
+
+&port12 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <5>;
+			linux,default-trigger = "pse-serial0-0:port3:delivering";
+		};
+	};
+};
+
+&port13 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <6>;
+			linux,default-trigger = "pse-serial0-0:port2:delivering";
+		};
+	};
+};
+
+&port14 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <7>;
+			linux,default-trigger = "pse-serial0-0:port1:delivering";
+		};
+	};
+};
+
+&port15 {
+	leds {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_ORANGE>;
+			function = "poe";
+			function-enumerator = <8>;
+			linux,default-trigger = "pse-serial0-0:port0:delivering";
 		};
 	};
 };
