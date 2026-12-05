@@ -591,6 +591,7 @@ struct otto_dsa_priv {
 	struct hlist_head host_uc_missing;	/* protected by reg_mutex */
 	struct mutex reg_mutex;		/* Mutex for individual register manipulations */
 	struct mutex pie_mutex;		/* Mutex for Packet Inspection Engine */
+	struct otto_leds *leds;		/* software-controlled port LEDs */
 	u32 pie_failed_blocks;		/* RTL930x blocks disabled after failed rollback */
 	int link_state_irq;
 	bool link_state_irq_requested;

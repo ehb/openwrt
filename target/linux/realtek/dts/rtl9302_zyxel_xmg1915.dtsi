@@ -69,7 +69,7 @@
 		 * CLOUD and, on the PoE models, the PoE indicator, in the scan
 		 * slots after the copper ports. CLOUD is slot 23 LED 0.
 		 */
-		software-leds {
+		leds {
 			#address-cells = <2>;
 			#size-cells = <0>;
 

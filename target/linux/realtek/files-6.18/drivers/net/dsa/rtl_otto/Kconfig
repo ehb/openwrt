@@ -7,7 +7,7 @@ config NET_DSA_RTL83XX
 	help
 	  This driver adds support for Realtek RTL83xx series switching.
 
-config NET_DSA_RTL83XX_LEDS
+config NET_DSA_OTTO_LEDS
 	def_bool y
 	depends on NET_DSA_RTL83XX
 	depends on LEDS_CLASS=y || LEDS_CLASS=NET_DSA_RTL83XX
