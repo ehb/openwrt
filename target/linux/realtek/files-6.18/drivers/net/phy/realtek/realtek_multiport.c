@@ -387,11 +387,42 @@ static void rtl8214fc_media_set(struct phy_device *phydev, bool set_fibre)
 	}
 }
 
-static int rtl8214fc_set_tunable(struct phy_device *phydev,
-				 struct ethtool_tunable *tuna, const void *data)
+/* Link down power saving (ALDPS) of a copper port has no interval: only the default and off */
+static int rtl821x_get_edpd(struct phy_device *phydev, u16 *data)
+{
+	int val;
+
+	val = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1);
+	if (val < 0)
+		return val;
+
+	*data = val & RTL821X_PHYCR1_ALDPS_ENABLE ? ETHTOOL_PHY_EDPD_DFLT_TX_MSECS :
+						    ETHTOOL_PHY_EDPD_DISABLE;
+	return 0;
+}
+
+static int rtl821x_set_edpd(struct phy_device *phydev, u16 edpd)
 {
 	u16 val;
 
+	switch (edpd) {
+	case ETHTOOL_PHY_EDPD_DFLT_TX_MSECS:
+		val = RTL821X_PHYCR1_ALDPS_ENABLE;
+		break;
+	case ETHTOOL_PHY_EDPD_DISABLE:
+		val = 0;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	return phy_modify_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1,
+				RTL821X_PHYCR1_ALDPS_ENABLE, val);
+}
+
+static int rtl8214fc_set_tunable(struct phy_device *phydev,
+				 struct ethtool_tunable *tuna, const void *data)
+{
 	/*
 	 * The RTL8214FC driver usually detects insertion of SFP modules and automatically toggles
 	 * between copper and fiber. There may be cases where the user wants to switch the port on
@@ -407,19 +438,7 @@ static int rtl8214fc_set_tunable(struct phy_device *phydev,
 		return 0;
 	case ETHTOOL_PHY_EDPD:
 		/* Link down power saving (ALDPS) of the copper side, on after reset */
-		switch (*(const u16 *)data) {
-		case ETHTOOL_PHY_EDPD_DFLT_TX_MSECS:
-			val = RTL821X_PHYCR1_ALDPS_ENABLE;
-			break;
-		case ETHTOOL_PHY_EDPD_DISABLE:
-			val = 0;
-			break;
-		default:
-			return -EINVAL;
-		}
-
-		return phy_modify_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1,
-					RTL821X_PHYCR1_ALDPS_ENABLE, val);
+		return rtl821x_set_edpd(phydev, *(const u16 *)data);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -428,21 +447,13 @@ static int rtl8214fc_set_tunable(struct phy_device *phydev,
 static int rtl8214fc_get_tunable(struct phy_device *phydev,
 				 struct ethtool_tunable *tuna, void *data)
 {
-	int val;
-
 	switch (tuna->id) {
 	case ETHTOOL_PHY_DOWNSHIFT:
 		/* The media of the port, see rtl8214fc_set_tunable() */
 		*(u8 *)data = rtl8214fc_media_is_fibre(phydev);
 		return 0;
 	case ETHTOOL_PHY_EDPD:
-		val = phy_read_paged(phydev, RTL821X_PAGE_MAC, RTL821X_PHYCR1);
-		if (val < 0)
-			return val;
-
-		*(u16 *)data = val & RTL821X_PHYCR1_ALDPS_ENABLE ?
-			       ETHTOOL_PHY_EDPD_DFLT_TX_MSECS : ETHTOOL_PHY_EDPD_DISABLE;
-		return 0;
+		return rtl821x_get_edpd(phydev, data);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -1631,6 +1642,24 @@ static int rtl8218b_int_read_status(struct phy_device *phydev)
 	return rtl821x_read_mdix(phydev);
 }
 
+static int rtl8218b_int_get_tunable(struct phy_device *phydev,
+				    struct ethtool_tunable *tuna, void *data)
+{
+	if (tuna->id != ETHTOOL_PHY_EDPD)
+		return -EOPNOTSUPP;
+
+	return rtl821x_get_edpd(phydev, data);
+}
+
+static int rtl8218b_int_set_tunable(struct phy_device *phydev,
+				    struct ethtool_tunable *tuna, const void *data)
+{
+	if (tuna->id != ETHTOOL_PHY_EDPD)
+		return -EOPNOTSUPP;
+
+	return rtl821x_set_edpd(phydev, *(const u16 *)data);
+}
+
 static int rtl8218b_int_probe(struct phy_device *phydev)
 {
 	phydev->mdix_ctrl = ETH_TP_MDI_AUTO;
@@ -1703,11 +1732,13 @@ static struct phy_driver rtl83xx_phy_driver[] = {
 		.config_init	= rtl821x_config_init,
 		.features	= PHY_GBIT_FEATURES,
 		.flags		= PHY_POLL_CABLE_TEST,
+		.get_tunable	= rtl8218b_int_get_tunable,
 		.probe		= rtl8218b_int_probe,
 		.read_mmd	= rtl821x_read_mmd,
 		.read_page	= rtl821x_read_page,
 		.read_status	= rtl8218b_int_read_status,
 		.resume		= genphy_resume,
+		.set_tunable	= rtl8218b_int_set_tunable,
 		.suspend	= genphy_suspend,
 		.write_mmd	= rtl821x_write_mmd,
 		.write_page	= rtl821x_write_page,
