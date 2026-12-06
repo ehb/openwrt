@@ -202,6 +202,7 @@
 #define RTETH_RX_TRUNCATE_EN_93XX		BIT(6)
 #define RTETH_RX_TRUNCATE_EN_83XX		BIT(4)
 #define RTETH_TX_PAD_EN_838X			BIT(5)
+#define RTETH_TX_BUSY_83XX			BIT(0)
 
 /* Ethernet header, two stacked VLAN tags (802.1ad QinQ) and FCS */
 #define RTETH_FRAME_OVERHEAD			(ETH_HLEN + 2 * VLAN_HLEN + ETH_FCS_LEN)
@@ -293,6 +294,7 @@ struct rteth_ctrl {
 	/* transmit handling */
 	dma_addr_t		tx_dma;
 	spinlock_t		tx_lock;
+	u32			dma_if_ctrl_cache;	/* for the TX kick, 0 = read it */
 	struct rteth_tx_info	tx_info[RTETH_TX_RINGS];
 	struct rteth_tx_data	*tx_data;
 	struct work_struct	reset_work;
@@ -304,6 +306,7 @@ struct rteth_cfg {
 	int rx_rings;
 	int tx_rx_enable;
 	int tx_trigger_mask;
+	bool cache_dma_if_ctrl;	/* only the driver writes its config bits */
 	int mac_l2_port_ctrl;
 	int qm_pkt2cpu_intpri_map;
 	int qm_rsn2cpuqid_ctrl;

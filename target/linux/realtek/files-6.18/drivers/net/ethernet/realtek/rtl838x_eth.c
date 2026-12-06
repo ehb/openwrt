@@ -441,7 +441,11 @@ static void rteth_931x_set_max_packet_length(struct rteth_ctrl *ctrl, int len)
 
 static void rteth_set_max_packet_length(struct rteth_ctrl *ctrl)
 {
+	/* This writes DMA_IF_CTRL and may run during transmit (MTU change) */
+	spin_lock_bh(&ctrl->tx_lock);
 	ctrl->cfg->set_max_packet_length(ctrl, ctrl->dev->mtu + RTETH_FRAME_OVERHEAD);
+	ctrl->dma_if_ctrl_cache = 0;
+	spin_unlock_bh(&ctrl->tx_lock);
 }
 
 static void rteth_838x_hw_en_rxtx(struct rteth_ctrl *ctrl)
@@ -821,6 +825,7 @@ static int rteth_open(struct net_device *dev)
 	rteth_set_max_packet_length(ctrl);
 	rteth_enable_all_rx_irqs(ctrl);
 	ctrl->cfg->hw_en_rxtx(ctrl);
+	ctrl->dma_if_ctrl_cache = 0;
 	netif_tx_start_all_queues(dev);
 
 	return 0;
@@ -1169,11 +1174,19 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	/*
 	 * Issue send for 1 or 2 triggers. On some SoCs (especially RTL838x) there is a known
 	 * bug, where the hardware sometimes reads empty values from the register. Work around
-	 * that with a poll that checks if TX/RX is enabled in the register.
+	 * that with a poll that checks if TX/RX is enabled in the register. Where only the driver
+	 * writes its configuration bits, read it once and keep it.
 	 */
-	if (regmap_read_poll_timeout(ctrl->map, ctrl->cfg->dma_if_ctrl,
-				     val, val & ctrl->cfg->tx_rx_enable, 0, 5000))
-		netdev_warn_once(dev, "DMA interface ctrl register read failed\n");
+	val = ctrl->dma_if_ctrl_cache;
+	if (!val) {
+		if (regmap_read_poll_timeout(ctrl->map, ctrl->cfg->dma_if_ctrl,
+					     val, val & ctrl->cfg->tx_rx_enable, 0, 5000))
+			netdev_warn_once(dev, "DMA interface ctrl register read failed\n");
+		else if (ctrl->cfg->cache_dma_if_ctrl &&
+			 (val & ctrl->cfg->tx_rx_enable) == ctrl->cfg->tx_rx_enable)
+			ctrl->dma_if_ctrl_cache = val & ~(RTETH_TX_BUSY_83XX |
+							  ctrl->cfg->tx_trigger_mask);
+	}
 
 	regmap_write(ctrl->map, ctrl->cfg->dma_if_ctrl, val | RTETH_TX_TRIGGER(ctrl, ring));
 
@@ -1558,6 +1571,7 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.rx_rings		= 8,
 	.tx_rx_enable		= 0xc,
 	.tx_trigger_mask	= BIT(1),
+	.cache_dma_if_ctrl	= true,
 	.mac_l2_port_ctrl	= RTETH_838X_MAC_L2_PORT_CTRL,
 	.qm_pkt2cpu_intpri_map	= RTETH_838X_QM_PKT2CPU_INTPRI_MAP,
 	.qm_rsn2cpuqid_ctrl	= RTETH_838X_QM_PKT2CPU_INTPRI_0,
@@ -1596,6 +1610,7 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.rx_rings		= 8,
 	.tx_rx_enable		= 0xc,
 	.tx_trigger_mask	= BIT(1),
+	.cache_dma_if_ctrl	= true,
 	.mac_l2_port_ctrl	= RTETH_839X_MAC_L2_PORT_CTRL,
 	.qm_pkt2cpu_intpri_map	= RTETH_839X_QM_PKT2CPU_INTPRI_MAP,
 	.qm_rsn2cpuqid_ctrl	= RTETH_839X_QM_PKT2CPU_INTPRI_0,
