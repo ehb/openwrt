@@ -964,6 +964,7 @@ int otto_pie_838x_rule_template(struct otto_dsa_priv *priv, struct pie_rule *pr,
 int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx)
 {
 	int tid = otto_pie_838x_rule_template(priv, pr, idx / PIE_BLOCK_SIZE);
+	int err;
 
 	if (tid < 0)
 		return tid;
@@ -978,9 +979,15 @@ int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, 
 	pr->id = idx;
 
 	otto_pie_838x_lookup_enable(priv, idx);
-	otto_pie_838x_rule_write(priv, idx, pr);
+	err = otto_pie_838x_rule_write(priv, idx, pr);
+	if (err) {
+		/* The write may have reached the table: free the entry only once it is empty */
+		pr->valid = false;
+		if (!otto_pie_838x_rule_write(priv, idx, pr))
+			clear_bit(idx, priv->pie_use_bm);
+	}
 
-	return 0;
+	return err;
 }
 
 void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
@@ -1794,6 +1801,7 @@ int otto_pie_839x_rule_template(struct otto_dsa_priv *priv, struct pie_rule *pr,
 int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx)
 {
 	int tid = otto_pie_839x_rule_template(priv, pr, idx / PIE_BLOCK_SIZE);
+	int err;
 
 	if (tid < 0)
 		return tid;
@@ -1808,9 +1816,15 @@ int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, 
 	pr->id = idx;
 
 	otto_pie_839x_lookup_enable(priv, idx);
-	otto_pie_839x_rule_write(priv, idx, pr);
+	err = otto_pie_839x_rule_write(priv, idx, pr);
+	if (err) {
+		/* The write may have reached the table: free the entry only once it is empty */
+		pr->valid = false;
+		if (!otto_pie_839x_rule_write(priv, idx, pr))
+			clear_bit(idx, priv->pie_use_bm);
+	}
 
-	return 0;
+	return err;
 }
 
 void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
