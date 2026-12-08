@@ -142,6 +142,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.n_counters = 128,
 	.n_pie_blocks = 12,
 	.n_pie_tc_blocks = 12,
+	.pie_group_blocks = 2,
 	.pie_cls_flower = true,
 	.port_ignore = 0x1f,
 	.vlan_tables_read = otto_vlan_838x_tables_read,

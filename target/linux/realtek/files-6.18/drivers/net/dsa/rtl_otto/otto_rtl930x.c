@@ -422,6 +422,7 @@ const struct otto_dsa_cfg otto_dsa_930x_cfg = {
 	.n_counters = 2048,
 	.n_pie_blocks = 16,
 	.n_pie_tc_blocks = 8,
+	.pie_group_blocks = 1,
 	.pie_rule_id_is_log_counter = true,
 	.pie_cls_flower = true,
 	.port_ignore = 0x3f,

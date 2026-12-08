@@ -54,6 +54,29 @@
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
 
+/* Free a PIE entry by writing an empty one. Unlike pie_rule_rm(), which on RTL838x turns
+ * off the lookup of the block for the clear command, this leaves the other rules in use.
+ * A failed write may or may not have reached the table and is repeated once. An entry
+ * that still cannot be cleared stays marked as used.
+ */
+int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx)
+{
+	struct pie_rule none = {};
+	int err;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	err = priv->r->pie_rule_write(priv, idx, &none);
+	if (err)
+		err = priv->r->pie_rule_write(priv, idx, &none);
+	if (err)
+		dev_err(priv->dev, "PIE rule %d not cleared: %d\n", idx, err);
+	else
+		clear_bit(idx, priv->pie_use_bm);
+
+	return err;
+}
+
 /* RTL838X */
 
 /* see_dal_maple_acl_log2PhyTmplteField and src/app/diag_v2/src/diag_acl.c */

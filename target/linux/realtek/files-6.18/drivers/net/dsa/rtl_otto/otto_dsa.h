@@ -413,6 +413,7 @@ struct otto_dsa_cfg {
 	int n_counters;
 	int n_pie_blocks;
 	int n_pie_tc_blocks;	/* PIE blocks the tc rules may use, from block 0 */
+	int pie_group_blocks;	/* PIE blocks that form a logical block */
 	/* PIE rule ID doubles as the LOG-table counter ID (RTL930x) */
 	bool pie_rule_id_is_log_counter;
 	/* The PIE takes ingress tc flower rules */
@@ -627,6 +628,7 @@ struct otto_dsa_priv {
 	struct rhashtable tc_ht;
 	bool tc_initialized;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
+	struct list_head tc_flows;	/* flower rules by PIE entry, under tc_flow_lock */
 	unsigned long pie_use_bm[MAX_PIE_ENTRIES >> 5];
 	unsigned long octet_cntr_use_bm[MAX_COUNTERS >> 5];
 	unsigned long packet_cntr_use_bm[MAX_COUNTERS >> 4];

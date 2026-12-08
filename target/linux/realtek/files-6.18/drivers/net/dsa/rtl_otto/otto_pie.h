@@ -25,6 +25,8 @@
 struct pie_rule;
 struct otto_dsa_priv;
 
+int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx);
+
 void otto_pie_838x_init(struct otto_dsa_priv *priv);
 int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
