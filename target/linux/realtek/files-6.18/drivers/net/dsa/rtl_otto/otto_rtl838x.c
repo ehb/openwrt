@@ -195,7 +195,6 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.l2_hash_seed = otto_l2_838x_hash_seed,
 	.l2_hash_key = otto_l2_838x_hash_key,
 	.pie_init = otto_pie_838x_init,
-	.pie_rule_add = otto_pie_838x_rule_add,
 	.pie_rule_rm = otto_pie_838x_rule_rm,
 	.l2_learning_setup = otto_l2_838x_learning_setup,
 	.set_receive_management_action = rtl838x_set_receive_management_action,
