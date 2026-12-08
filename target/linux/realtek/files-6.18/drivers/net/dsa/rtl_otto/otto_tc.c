@@ -493,6 +493,27 @@ void otto_tc_cleanup(struct otto_dsa_priv *priv)
 	mutex_destroy(&priv->tc_flow_lock);
 }
 
+/* Install the rule of a flow in the first free entry of a PIE block with a template for it */
+static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	for (int block = 0; block < priv->r->n_pie_tc_blocks; block++) {
+		int first = block * PIE_BLOCK_SIZE;
+		int end = first + PIE_BLOCK_SIZE;
+		int idx;
+
+		if (priv->r->pie_rule_template(priv, &flow->rule, block) < 0)
+			continue;
+
+		mutex_lock(&priv->pie_mutex);
+		idx = find_next_zero_bit(priv->pie_use_bm, end, first);
+		mutex_unlock(&priv->pie_mutex);
+		if (idx < end)
+			return priv->r->pie_rule_install(priv, &flow->rule, idx);
+	}
+
+	return -EOPNOTSUPP;
+}
+
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 				    struct flow_cls_offload *f, int ingress_port)
 {
@@ -550,7 +571,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	flow->rule.spn_m = 0x7f;
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
-	 * counter is implied by the rule and only known once pie_rule_add() has
+	 * counter is implied by the rule and only known once otto_tc_flow_place() has
 	 * assigned the ID. That range is kept out of otto_stats_packet_cntr_alloc(),
 	 * so the implied LOG entry cannot alias an L3 route PIE rule's counter.
 	 * Elsewhere the rule logs into a counter of its own from the allocator.
@@ -565,7 +586,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
-	err = priv->r->pie_rule_add(priv, &flow->rule);
+	err = otto_tc_flow_place(priv, flow);
 	if (err)
 		goto out_remove;
 

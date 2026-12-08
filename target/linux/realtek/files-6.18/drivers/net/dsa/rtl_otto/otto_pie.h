@@ -28,13 +28,15 @@ struct otto_dsa_priv;
 void otto_pie_838x_init(struct otto_dsa_priv *priv);
 int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 int otto_pie_838x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
-int otto_pie_838x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr);
+int otto_pie_838x_rule_template(struct otto_dsa_priv *priv, struct pie_rule *pr, int block);
+int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 
 void otto_pie_839x_init(struct otto_dsa_priv *priv);
 int otto_pie_839x_rule_read(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 int otto_pie_839x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
-int otto_pie_839x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr);
+int otto_pie_839x_rule_template(struct otto_dsa_priv *priv, struct pie_rule *pr, int block);
+int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 int otto_pie_839x_l3_rule_read(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 int otto_pie_839x_l3_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
@@ -42,13 +44,15 @@ void otto_pie_839x_rule_dump(struct pie_rule *pr);
 
 void otto_pie_930x_init(struct otto_dsa_priv *priv);
 int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
-int otto_pie_930x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr);
+int otto_pie_930x_rule_template(struct otto_dsa_priv *priv, struct pie_rule *pr, int block);
+int otto_pie_930x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 void otto_pie_930x_rule_dump_raw(u32 r[]);
 
 void otto_pie_931x_init(struct otto_dsa_priv *priv);
 int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
-int otto_pie_931x_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr);
+int otto_pie_931x_rule_template(struct otto_dsa_priv *priv, struct pie_rule *pr, int block);
+int otto_pie_931x_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 
 #endif /* _OTTO_PIE_H */

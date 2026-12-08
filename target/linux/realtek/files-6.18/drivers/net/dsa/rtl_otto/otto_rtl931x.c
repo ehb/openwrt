@@ -397,6 +397,7 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	/* imr_glb does not exist on RTL931X */
 	.n_counters = 2048,
 	.n_pie_blocks = 16,
+	.n_pie_tc_blocks = 8,
 	.port_ignore = 0x3f,
 	.vlan_tables_read = otto_vlan_931x_tables_read,
 	.vlan_set_tagged = otto_vlan_931x_set_tagged,
@@ -450,7 +451,8 @@ const struct otto_dsa_cfg otto_dsa_931x_cfg = {
 	.l2_hash_seed = otto_l2_931x_hash_seed,
 	.pie_init = otto_pie_931x_init,
 	.pie_rule_write = otto_pie_931x_rule_write,
-	.pie_rule_add = otto_pie_931x_rule_add,
+	.pie_rule_template = otto_pie_931x_rule_template,
+	.pie_rule_install = otto_pie_931x_rule_install,
 	.pie_rule_rm = otto_pie_931x_rule_rm,
 	.l2_learning_setup = otto_l2_931x_learning_setup,
 	.led_init = rtldsa_931x_led_init,

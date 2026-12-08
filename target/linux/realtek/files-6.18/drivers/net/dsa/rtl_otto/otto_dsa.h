@@ -412,6 +412,7 @@ struct otto_dsa_cfg {
 	int imr_glb;
 	int n_counters;
 	int n_pie_blocks;
+	int n_pie_tc_blocks;	/* PIE blocks the tc rules may use, from block 0 */
 	/* PIE rule ID doubles as the LOG-table counter ID (RTL930x) */
 	bool pie_rule_id_is_log_counter;
 	/* The PIE takes ingress tc flower rules */
@@ -530,7 +531,8 @@ struct otto_dsa_cfg {
 	void (*pie_init)(struct otto_dsa_priv *priv);
 	int (*pie_rule_read)(struct otto_dsa_priv *priv, int idx, struct  pie_rule *pr);
 	int (*pie_rule_write)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
-	int (*pie_rule_add)(struct otto_dsa_priv *priv, struct pie_rule *rule);
+	int (*pie_rule_template)(struct otto_dsa_priv *priv, struct pie_rule *pr, int block);
+	int (*pie_rule_install)(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 	void (*pie_rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *rule);
 	void (*l2_learning_setup)(struct otto_dsa_priv *priv);
 	u32 (*packet_cntr_read)(struct otto_dsa_priv *priv, int counter);
