@@ -29,6 +29,7 @@ struct otto_dsa_priv;
 
 struct otto_pie_cfg {
 	int tc_blocks;	/* blocks the tc rules may use, from block 0 */
+	int group_blocks;	/* blocks that form a logical block */
 	int l3_first;	/* first of the entries kept for L3 routes */
 	int gate_rules;	/* entries before those, kept for the tag gate */
 	int (*rule_read)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
@@ -45,6 +46,8 @@ extern const struct otto_pie_cfg otto_pie_931x_cfg;
 int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
+int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx);
+
 int otto_pie_838x_init(struct otto_dsa_priv *priv);
 void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 
@@ -53,12 +56,10 @@ void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 void otto_pie_839x_rule_dump(struct pie_rule *pr);
 
 int otto_pie_930x_init(struct otto_dsa_priv *priv);
-int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 void otto_pie_930x_rule_dump_raw(u32 r[]);
 
 int otto_pie_931x_init(struct otto_dsa_priv *priv);
-int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr);
 
 #endif /* _OTTO_PIE_H */

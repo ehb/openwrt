@@ -61,6 +61,29 @@
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
 
+/* Free a PIE entry by writing an empty one. Unlike pie_rule_rm(), which on RTL838x turns
+ * off the lookup of the block for the clear command, this leaves the other rules in use.
+ * A failed write may or may not have reached the table and is repeated once. An entry
+ * that still cannot be cleared stays marked as used.
+ */
+int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx)
+{
+	struct pie_rule none = {};
+	int err;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	err = priv->pie->rule_write(priv, idx, &none);
+	if (err)
+		err = priv->pie->rule_write(priv, idx, &none);
+	if (err)
+		dev_err(priv->dev, "PIE rule %d not cleared: %d\n", idx, err);
+	else
+		clear_bit(idx, priv->pie_use_bm);
+
+	return err;
+}
+
 /* Set up a user template on RTL838x or RTL839x from the IDs of its 12 fields */
 static int otto_pie_user_template_write(struct otto_dsa_priv *priv, u32 reg, const u8 *fields)
 {
@@ -1185,6 +1208,7 @@ int otto_pie_838x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.tc_blocks = 12,
+	.group_blocks = 2,
 	.l3_first = 8 * PIE_BLOCK_SIZE,
 	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
 	.rule_read = otto_pie_838x_rule_read,
@@ -2091,6 +2115,7 @@ int otto_pie_839x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.tc_blocks = RTL839X_PIE_CUTLINE,
+	.group_blocks = 1,
 	.l3_first = RTL839X_PIE_L3_FIRST,
 	.gate_rules = PIE_BLOCK_SIZE,
 	.rule_read = otto_pie_839x_rule_read,
@@ -2470,7 +2495,7 @@ void otto_pie_930x_rule_dump_raw(u32 r[])
 	pr_debug("r 13-16: %08x %08x %08x %08x\n", r[13], r[14], r[15], r[16]);
 }
 
-int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+static int otto_pie_930x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	u32 r[19] = {};
 	int block = idx / PIE_BLOCK_SIZE;
@@ -2746,6 +2771,8 @@ int otto_pie_930x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.tc_blocks = 8,
+	.group_blocks = 1,
+	.rule_write = otto_pie_930x_rule_write,
 	.rule_template = otto_pie_930x_rule_template,
 	.rule_install = otto_pie_930x_rule_install,
 };
@@ -3132,7 +3159,7 @@ static void otto_pie_931x_rule_dump_raw(u32 r[])
 	pr_debug("r 13-16: %08x %08x %08x %08x\n", r[13], r[14], r[15], r[16]);
 }
 
-int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
+static int otto_pie_931x_rule_write(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr)
 {
 	int tbl = otto_table_acquire(RTL9310_TBL_IACL);
 	u32 r[22];
@@ -3373,6 +3400,7 @@ int otto_pie_931x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.tc_blocks = 8,
+	.rule_write = otto_pie_931x_rule_write,
 	.rule_template = otto_pie_931x_rule_template,
 	.rule_install = otto_pie_931x_rule_install,
 };

@@ -23,8 +23,15 @@ struct rtl83xx_flow {
 	unsigned long cookie;
 	struct rhash_head node;
 	struct rcu_head rcu_head;
+	struct list_head list;
+	struct list_head move;
 	struct otto_dsa_priv *priv;
 	struct pie_rule rule;
+	u32 prio;
+	const void *mask;	/* flower's mask, shared by its filters of one pref */
+	u32 mask_seq;		/* when flower added that mask */
+	int move_to;
+	int stale;		/* entry left behind by a move that could not be cleared */
 	u32 flags;
 	bool may_match_bcast;
 };
@@ -443,6 +450,7 @@ int otto_tc_init(struct otto_dsa_priv *priv)
 		return err;
 
 	mutex_init(&priv->tc_flow_lock);
+	INIT_LIST_HEAD(&priv->tc_flows);
 	INIT_DELAYED_WORK(&priv->drops_work, otto_tc_drops_poll);
 	priv->tc_initialized = true;
 
@@ -476,7 +484,10 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 	struct rtl83xx_flow *flow = ptr;
 	struct otto_dsa_priv *priv = arg;
 
+	list_del(&flow->list);
 	priv->r->pie_rule_rm(priv, &flow->rule);
+	if (flow->stale >= 0)
+		otto_pie_rule_clear(priv, flow->stale);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
@@ -526,37 +537,360 @@ static bool otto_tc_flower_may_match_bcast(struct flow_cls_offload *cls)
 	return true;
 }
 
-/* Install the rule of a flow in the first free entry of a PIE block with a template for it */
-static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+/* tc lets only the first rule by priority that matches a frame act and count. The PIE does
+ * the same by entry number, but only among the entries of one logical block: hits of several
+ * logical blocks act together. So all rules of a port share a logical block, in tc's order.
+ */
+static int otto_tc_lblock_size(struct otto_dsa_priv *priv)
 {
-	for (int block = 0; block < priv->pie->tc_blocks; block++) {
-		int first = block * PIE_BLOCK_SIZE;
-		int end = first + PIE_BLOCK_SIZE;
-		int idx, err;
+	return priv->pie->group_blocks * PIE_BLOCK_SIZE;
+}
 
-		if (priv->pie->rule_template(priv, &flow->rule, block) < 0)
+static bool otto_tc_flow_fits(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx)
+{
+	return priv->pie->rule_template(priv, &flow->rule, idx / PIE_BLOCK_SIZE) >= 0;
+}
+
+/* The frame types a rule matches, a bit for each. Rules of a port that share none never
+ * match the same frame, so their order does not matter.
+ */
+static u8 otto_tc_flow_types(struct rtl83xx_flow *flow)
+{
+	u8 types = 0;
+
+	for (int type = 0; type < 4; type++)
+		if (!((type ^ flow->rule.frame_type) & flow->rule.frame_type_m))
+			types |= BIT(type);
+
+	return types;
+}
+
+/* Add a flow to tc_flows, which is in the order of the PIE entries */
+static void otto_tc_flow_link(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	struct rtl83xx_flow *f;
+
+	list_for_each_entry(f, &priv->tc_flows, list)
+		if (f->rule.id > flow->rule.id)
+			break;
+
+	list_add_tail(&flow->list, &f->list);
+}
+
+/* The next rule of a port beyond an entry, up (step 1) or down (step -1) the table */
+static struct rtl83xx_flow *otto_tc_port_next(struct otto_dsa_priv *priv, int port, int idx,
+					      int step)
+{
+	struct rtl83xx_flow *f, *below = NULL;
+
+	list_for_each_entry(f, &priv->tc_flows, list) {
+		if (f->rule.spn != port)
 			continue;
 
-		/* Hold the entry in pie_use_bm while install writes it */
+		if (f->rule.id > idx)
+			return step > 0 ? f : below;
+		if (f->rule.id < idx)
+			below = f;
+	}
+
+	return step > 0 ? NULL : below;
+}
+
+/* The free entry of [first, end) nearest to its middle that the rule of a flow fits, and
+ * in count how many such entries there are.
+ */
+static int otto_tc_slot_find(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow,
+			     int first, int end, int *count)
+{
+	int mid = (first + end) / 2;
+	int best = -ENOSPC;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	*count = 0;
+	for (int idx = first; idx < end; idx++) {
+		if (test_bit(idx, priv->pie_use_bm) || !otto_tc_flow_fits(priv, flow, idx))
+			continue;
+
+		(*count)++;
+		if (best < 0 || abs(idx - mid) < abs(best - mid))
+			best = idx;
+	}
+
+	return best;
+}
+
+/* Whether the rule of a flow can go to an entry that is free or holds a rule of the same
+ * port for one of the given frame types, which otto_tc_flow_cascade() then moves on.
+ */
+static bool otto_tc_slot_usable(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx,
+				u8 types)
+{
+	struct rtl83xx_flow *f;
+
+	if (!otto_tc_flow_fits(priv, flow, idx))
+		return false;
+
+	list_for_each_entry(f, &priv->tc_flows, list)
+		if (f->rule.id == idx)
+			return f->rule.spn == flow->rule.spn && (otto_tc_flow_types(f) & types);
+
+	guard(mutex)(&priv->pie_mutex);
+
+	return !test_bit(idx, priv->pie_use_bm);
+}
+
+/* Write the rule of a flow to a free entry, held in pie_use_bm while it is written and
+ * given back if that fails. Where the entry is the counter as well, the counter starts
+ * at zero.
+ */
+static int otto_tc_flow_install(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx)
+{
+	int err;
+
+	if (priv->r->pie_rule_id_is_log_counter)
+		otto_tc_packet_cntr_clear(priv, idx);
+
+	mutex_lock(&priv->pie_mutex);
+	set_bit(idx, priv->pie_use_bm);
+	mutex_unlock(&priv->pie_mutex);
+
+	err = priv->pie->rule_install(priv, &flow->rule, idx);
+	if (err) {
 		mutex_lock(&priv->pie_mutex);
-		idx = find_next_zero_bit(priv->pie_use_bm, end, first);
-		if (idx < end)
-			set_bit(idx, priv->pie_use_bm);
+		clear_bit(idx, priv->pie_use_bm);
 		mutex_unlock(&priv->pie_mutex);
-		if (idx >= end)
-			continue;
+	} else if (priv->r->pie_rule_id_is_log_counter) {
+		flow->rule.packet_cntr = idx;
+	}
 
-		err = priv->pie->rule_install(priv, &flow->rule, idx);
-		if (err) {
-			mutex_lock(&priv->pie_mutex);
-			clear_bit(idx, priv->pie_use_bm);
-			mutex_unlock(&priv->pie_mutex);
+	return err;
+}
+
+/* Move the rule of a flow to a free entry of its logical block. The new entry is written
+ * before the old one is cleared: the rule is never missing, and while both are there only
+ * the lower one is hit. The lookup of the block stays on, so no other rule is missing
+ * either. If the new entry cannot be written, the rule stays where it is.
+ */
+static int otto_tc_flow_move(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx)
+{
+	struct pie_rule *pr = &flow->rule;
+	int old = pr->id;
+	u8 tid = pr->tid;
+	int err;
+
+	err = otto_tc_flow_install(priv, flow, idx);
+	if (err) {
+		pr->id = old;
+		pr->tid = tid;
+		pr->valid = true;
+		old = idx;
+	} else {
+		list_del(&flow->list);
+		otto_tc_flow_link(priv, flow);
+		err = otto_pie_rule_clear(priv, old);
+		/* A copy of the rule stays in the old entry, behind the new one: it goes
+		 * with the flow. The entry stays marked as used until then.
+		 */
+		if (err && flow->stale < 0)
+			flow->stale = old;
+	}
+
+	/* The counter of the entry the rule is gone from stays behind: add what it holds
+	 * to the next report.
+	 */
+	if (priv->r->pie_rule_id_is_log_counter) {
+		mutex_lock(&priv->reg_mutex);
+		pr->last_packet_cnt -= priv->stats->packet_cntr_read(priv, old);
+		mutex_unlock(&priv->reg_mutex);
+	}
+
+	return err;
+}
+
+/* Plan the moves that give the rule of a flow an entry beyond entry idx, up or down its
+ * logical block, when rules of its port are in the way: the flow gets the first entry it
+ * can use. A rule of the port for one of the frame types in types that holds this entry
+ * or lies before it gets the next entry after it, and so on for every rule that moves,
+ * with its frame types added. Rules that can match the same frames keep their order that
+ * way, and no other rule moves. Returns the number of rules to move or -ENOSPC. move_to
+ * of the flow and of those in moving, the farthest first, is the entry to go to.
+ */
+static int otto_tc_flow_cascade(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx,
+				int step, u8 types, int first, struct list_head *moving)
+{
+	int end = first + otto_tc_lblock_size(priv);
+	struct rtl83xx_flow *f = flow;
+	int passed = idx;
+	int cost = 0;
+
+	for (;;) {
+		do {
+			idx += step;
+			if (idx < first || idx >= end)
+				return -ENOSPC;
+		} while (!otto_tc_slot_usable(priv, f, idx, types));
+
+		f->move_to = idx;
+		if (f != flow) {
+			list_add(&f->move, moving);
+			cost++;
 		}
 
+		do {
+			f = otto_tc_port_next(priv, flow->rule.spn, passed, step);
+			if (!f || (f->rule.id - idx) * step > 0)
+				return cost;
+
+			passed = f->rule.id;
+		} while (!(otto_tc_flow_types(f) & types));
+
+		types |= otto_tc_flow_types(f);
+	}
+}
+
+/* An entry for the rule of a flow, above entry lo and below entry hi of the logical block
+ * that starts at entry first. If none is free there, rules of the port for the given frame
+ * types make way, up or down, whichever moves fewer. -ENOSPC if there is no such entry;
+ * nothing has moved then.
+ */
+static int otto_tc_flow_room(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int lo,
+			     int hi, int first, u8 types)
+{
+	int idx, count, up, down, err;
+	struct rtl83xx_flow *f;
+	LIST_HEAD(moving);
+
+	if (lo > hi)
+		return -ENOSPC;
+
+	idx = otto_tc_slot_find(priv, flow, lo + 1, hi, &count);
+	if (idx >= 0)
+		return idx;
+
+	up = otto_tc_flow_cascade(priv, flow, lo, 1, types, first, &moving);
+	INIT_LIST_HEAD(&moving);
+	down = otto_tc_flow_cascade(priv, flow, hi, -1, types, first, &moving);
+	if (up < 0 && down < 0)
+		return -ENOSPC;
+
+	/* the plan for the way down is the one in place */
+	if (down < 0 || (up >= 0 && up <= down)) {
+		INIT_LIST_HEAD(&moving);
+		otto_tc_flow_cascade(priv, flow, lo, 1, types, first, &moving);
+	}
+
+	list_for_each_entry(f, &moving, move) {
+		err = otto_tc_flow_move(priv, f, f->move_to);
+		if (err)
+			return err;
+	}
+
+	return flow->move_to;
+}
+
+/* The first entry of the logical block of a flow's port, or for a port without rules of the
+ * one with the most free entries that the rule fits.
+ */
+static int otto_tc_lblock_pick(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	int size = otto_tc_lblock_size(priv);
+	int best = -ENOSPC, most = 0, count;
+	struct rtl83xx_flow *f;
+
+	list_for_each_entry(f, &priv->tc_flows, list)
+		if (f->rule.spn == flow->rule.spn)
+			return f->rule.id / size * size;
+
+	for (int first = 0; first < priv->pie->tc_blocks * PIE_BLOCK_SIZE; first += size) {
+		otto_tc_slot_find(priv, flow, first, first + size, &count);
+		if (count > most) {
+			most = count;
+			best = first;
+		}
+	}
+
+	return best;
+}
+
+/* Whether tc tries rule a before rule b: by pref, and within one pref flower tries its masks
+ * in the order it added them. Filters with the same mask never match the same frame.
+ */
+static bool otto_tc_flow_before(const struct rtl83xx_flow *a, const struct rtl83xx_flow *b)
+{
+	return a->prio < b->prio || (a->prio == b->prio && a->mask_seq <= b->mask_seq);
+}
+
+/* flower's masks are shared by the filters of one pref that use them, and a new one goes
+ * to the end of its list
+ */
+static void otto_tc_flow_mask_seq(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	struct rtl83xx_flow *f;
+	u32 last = 0;
+
+	list_for_each_entry(f, &priv->tc_flows, list) {
+		if (f->mask == flow->mask) {
+			flow->mask_seq = f->mask_seq;
+			return;
+		}
+		last = max(last, f->mask_seq);
+	}
+
+	flow->mask_seq = last + 1;
+}
+
+/* Install the rule of a flow where the PIE treats it as tc does, see otto_tc_lblock_size() */
+static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow,
+			      struct netlink_ext_ack *extack)
+{
+	int size = otto_tc_lblock_size(priv);
+	int idx = -ENOSPC, first, err;
+	struct rtl83xx_flow *f;
+
+	otto_tc_flow_mask_seq(priv, flow);
+
+	first = otto_tc_lblock_pick(priv, flow);
+	if (first < 0) {
+		NL_SET_ERR_MSG_MOD(extack, "no free PIE entry with a template for this rule");
+		return -EOPNOTSUPP;
+	}
+
+	/* Keep tc's order among all rules of the port. Where no entry allows that, keep it
+	 * among the rules that can match the same frames.
+	 */
+	for (int strict = 0; strict < 2 && idx == -ENOSPC; strict++) {
+		u8 types = strict ? otto_tc_flow_types(flow) : 0xf;
+		int lo = first - 1, hi = first + size;
+
+		list_for_each_entry(f, &priv->tc_flows, list) {
+			if (f->rule.spn != flow->rule.spn || !(otto_tc_flow_types(f) & types))
+				continue;
+
+			if (otto_tc_flow_before(f, flow))
+				lo = max(lo, f->rule.id);
+			else
+				hi = min(hi, f->rule.id);
+		}
+
+		idx = otto_tc_flow_room(priv, flow, lo, hi, first, types);
+	}
+
+	if (idx == -ENOSPC) {
+		NL_SET_ERR_MSG_MOD(extack,
+				   "no PIE entry keeps this rule in order with the port's others");
+		return idx;
+	}
+
+	err = idx < 0 ? idx : otto_tc_flow_install(priv, flow, idx);
+	if (err) {
+		NL_SET_ERR_MSG_MOD(extack, "writing PIE rules failed");
 		return err;
 	}
 
-	return -EOPNOTSUPP;
+	otto_tc_flow_link(priv, flow);
+
+	return 0;
 }
 
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
@@ -613,6 +947,9 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	}
 
 	flow->cookie = f->cookie;
+	flow->prio = f->common.prio;
+	flow->mask = flow_cls_offload_flow_rule(f)->match.mask;
+	flow->stale = -1;
 	flow->priv = priv;
 	flow->may_match_bcast = may_match_bcast;
 	/* kzalloc() leaves this at 0, a valid counter id; -1 means "none". */
@@ -632,8 +969,8 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	flow->rule.spn_m = 0x7f;
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
-	 * counter is implied by the rule and only known once otto_tc_flow_place() has
-	 * assigned the ID. That range is kept out of otto_stats_packet_cntr_alloc(),
+	 * counter is implied by the rule: otto_tc_flow_install() sets it, and again
+	 * when the rule moves. That range is kept out of otto_stats_packet_cntr_alloc(),
 	 * so the implied LOG entry cannot alias an L3 route PIE rule's counter.
 	 * Elsewhere the rule logs into a counter of its own from the allocator.
 	 */
@@ -647,12 +984,10 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
-	err = otto_tc_flow_place(priv, flow);
+	err = otto_tc_flow_place(priv, flow, f->common.extack);
 	if (err)
 		goto out_remove;
 
-	if (priv->r->pie_rule_id_is_log_counter)
-		flow->rule.packet_cntr = flow->rule.id;
 	if (flow->may_match_bcast)
 		p->pie_bcast++;
 	dev_dbg(priv->dev, "using PIE rule counter %d\n", flow->rule.packet_cntr);
@@ -706,10 +1041,13 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	if (err)
 		goto out_unlock;
 
+	list_del(&flow->list);
 	priv->r->pie_rule_rm(priv, &flow->rule);
 	priv->ports[flow->rule.spn].pie_rules--;
 	if (flow->may_match_bcast)
 		priv->ports[flow->rule.spn].pie_bcast--;
+	if (flow->stale >= 0)
+		otto_pie_rule_clear(priv, flow->stale);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);
