@@ -931,6 +931,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 			goto out_remove;
 		}
 		flow->rule.log_data = flow->rule.packet_cntr;
+		otto_tc_packet_cntr_clear(priv, flow->rule.packet_cntr);
 	}
 
 	err = otto_tc_flow_place(priv, flow, f->common.extack);
@@ -938,7 +939,6 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_remove;
 
 	dev_dbg(priv->dev, "using PIE rule counter %d\n", flow->rule.packet_cntr);
-	otto_tc_packet_cntr_clear(priv, flow->rule.packet_cntr);
 
 	mutex_unlock(&priv->tc_flow_lock);
 	return 0;
