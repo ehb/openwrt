@@ -226,14 +226,15 @@ static void otto_tc_flow_bypass_all(struct rtl83xx_flow *flow)
 static int otto_tc_validate_flow_actions(struct flow_rule *rule)
 {
 	const struct flow_action_entry *act;
-	bool drop = false, fwd = false;
+	bool final = false, fwd = false;
 	int i, count = 0;
 
 	flow_action_for_each(i, act, &rule->action) {
 		count++;
 		switch (act->id) {
+		case FLOW_ACTION_ACCEPT:
 		case FLOW_ACTION_DROP:
-			drop = true;
+			final = true;
 			break;
 		case FLOW_ACTION_TRAP:
 		case FLOW_ACTION_REDIRECT:
@@ -253,7 +254,7 @@ static int otto_tc_validate_flow_actions(struct flow_rule *rule)
 		}
 	}
 
-	if (!count || (drop && count != 1))
+	if (!count || (final && count != 1))
 		return -EOPNOTSUPP;
 
 	return 0;
@@ -305,6 +306,13 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 
 	flow_action_for_each(i, act, &rule->action) {
 		switch (act->id) {
+		case FLOW_ACTION_ACCEPT:
+			/* A hit without actions: it only counts, and as the first
+			 * hit of its logical block it hides the later rules there.
+			 */
+			dev_dbg(priv->dev, "action ACCEPT\n");
+			return 0;
+
 		case FLOW_ACTION_DROP:
 			dev_dbg(priv->dev, "action DROP\n");
 			flow->rule.drop = true;
