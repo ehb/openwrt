@@ -414,6 +414,7 @@ struct otto_dsa_cfg {
 	int n_pie_blocks;
 	int n_pie_tc_blocks;	/* PIE blocks the tc rules may use, from block 0 */
 	int pie_group_blocks;	/* PIE blocks that form a logical block */
+	int pie_l3_first;	/* first of the PIE entries kept for L3 routes */
 	/* PIE rule ID doubles as the LOG-table counter ID (RTL930x) */
 	bool pie_rule_id_is_log_counter;
 	/* The PIE takes ingress tc flower rules */

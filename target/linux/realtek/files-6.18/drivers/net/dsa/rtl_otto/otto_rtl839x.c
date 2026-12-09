@@ -152,6 +152,7 @@ const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.n_pie_blocks = 18,
 	.n_pie_tc_blocks = RTL839X_PIE_CUTLINE,
 	.pie_group_blocks = 1,
+	.pie_l3_first = RTL839X_PIE_L3_FIRST,
 	.pie_cls_flower = true,
 	.pie_mirror_group = true,
 	.port_ignore = 0x3f,
