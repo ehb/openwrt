@@ -74,7 +74,9 @@
  *   route counts its packets from when its gateway resolves, while a counter
  *   is free. Trapped to the CPU: the same routes as on RTL930x. An event the
  *   driver could not take is not replayed.
- * - RTL838x: route table accessors only. FIB and neighbour events are ignored.
+ * - RTL838x: as RTL839x, through the 512 PIE rules of the last two logical
+ *   blocks, but all routes leave with the one switch MAC, so no MAC entries
+ *   are taken.
  * - RTL931x: not supported. FIB and neighbour events are ignored.
  */
 
@@ -121,6 +123,7 @@
 #define ROUTE_HOST		1
 
 /* L3 Routing */
+#define RTL838X_ROUTING_EXCPT_CTRL		0x3374
 #define RTL839X_ROUTING_SA_CTRL			0x6afc
 #define RTL839X_ROUTING_EXCPT_CTRL		0x100c
 #define RTL930X_L3_HOST_TBL_CTRL		(0xAB48)
@@ -172,9 +175,26 @@ struct otto_l3_walk_data {
 	int port;
 };
 
-static int otto_l3_838x_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_route *rt)
+/* An RTL838x ROUTING row holds only the gateway's MAC: all routes go out with the one
+ * switch MAC
+ */
+static int otto_l3_838x_get_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+				 struct otto_l3_dmac *dmac)
 {
-	u32 data[2] = { rt->nh.gw >> 32, rt->nh.gw };
+	u32 data[2];
+	int err;
+
+	err = otto_table_read(RTL8380_TBL_ROUTING, idx, &data);
+	dmac->mac = (u64)(data[0] & 0xffff) << 32 | data[1];
+	dmac->smac_id = 0;
+
+	return err;
+}
+
+static int otto_l3_838x_set_dmac(struct otto_l3_ctrl *ctrl, u32 idx,
+				 const struct otto_l3_dmac *dmac)
+{
+	u32 data[2] = { dmac->mac >> 32, dmac->mac };
 
 	return otto_table_write(RTL8380_TBL_ROUTING, idx, &data);
 }
@@ -2020,14 +2040,14 @@ static int otto_l3_dmac_get(struct otto_l3_ctrl *ctrl, const struct otto_l3_dmac
 
 	mutex_lock(ctrl->lock);
 
-	for (i = 1; i < MAX_DMACS; i++) {
+	for (i = 1; i < ctrl->cfg->n_dmacs; i++) {
 		if (ctrl->dmac_refs[i] && otto_l3_dmac_equal(&ctrl->dmacs[i], dmac))
 			break;
 		if (unused < 0 && !ctrl->dmac_refs[i])
 			unused = i;
 	}
 
-	if (i == MAX_DMACS) {
+	if (i == ctrl->cfg->n_dmacs) {
 		i = unused;
 		if (i < 0) {
 			i = -ENOSPC;
@@ -4990,13 +5010,24 @@ static void otto_l3_930x_dbgfs_init(struct otto_l3_ctrl *ctrl)
 }
 
 const struct otto_l3_config otto_l3_838x_cfg = {
-	.route_write = otto_l3_838x_route_write,
+	.get_dmac = otto_l3_838x_get_dmac,
+	.set_dmac = otto_l3_838x_set_dmac,
+	.n_dmacs = 512,
+	.route_rows_move = otto_l3_pie_route_rows_move,
+	.v6_slot_to_row = otto_l3_pie_v6_slot_to_row,
+	.v6_row_to_slot = otto_l3_pie_v6_row_to_slot,
+	.route_matches = otto_l3_pie_route_matches,
+	.route_write = otto_l3_pie_route_write,
+	.excpt_ctrl = RTL838X_ROUTING_EXCPT_CTRL,
+	.setup = otto_l3_pie_setup,
+	.dbgfs_init = otto_l3_pie_dbgfs_init,
 };
 
 const struct otto_l3_config otto_l3_839x_cfg = {
 	.smac_per_route = true,
 	.get_dmac = otto_l3_839x_get_dmac,
 	.set_dmac = otto_l3_839x_set_dmac,
+	.n_dmacs = MAX_DMACS,
 	.get_smac = otto_l3_839x_get_smac,
 	.set_smac = otto_l3_839x_set_smac,
 	.route_rows_move = otto_l3_pie_route_rows_move,
@@ -5017,6 +5048,7 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.set_smac = otto_l3_930x_set_smac,
 	.get_dmac = otto_l3_930x_get_dmac,
 	.set_dmac = otto_l3_930x_set_dmac,
+	.n_dmacs = MAX_DMACS,
 	.set_egress_intf = otto_l3_930x_set_egress_intf,
 	.host_route_write = otto_l3_930x_host_route_write,
 	.get_router_mac = otto_l3_930x_get_router_mac,

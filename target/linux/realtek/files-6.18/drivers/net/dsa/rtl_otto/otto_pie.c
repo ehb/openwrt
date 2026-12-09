@@ -1099,6 +1099,14 @@ void otto_pie_838x_init(struct otto_dsa_priv *priv)
 	for (int i = 1; i < priv->r->n_pie_blocks; i += 2)
 		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
 
+	/* L3's rules take the last two logical blocks, after the tc ones: the lower block wins
+	 * the forwarding decision. Template 3 holds an IPv4 or IPv6 destination.
+	 */
+	bitmap_set(priv->pie_use_bm, priv->r->pie_l3_first, PIE_L3_RULES);
+	template_selectors = 3 | (3 << 3) | (3 << 6);
+	for (int i = priv->r->pie_l3_first / PIE_BLOCK_SIZE; i < priv->r->n_pie_blocks; i++)
+		regmap_write(priv->map, RTL838X_ACL_BLK_TMPLTE_CTRL(i), template_selectors);
+
 	/* Group each pair of physical blocks together to a logical block */
 	regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010101);
 }
