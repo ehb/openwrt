@@ -54,6 +54,24 @@
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
 
+/* Read word w of an IP address from a template field, word 7 holding bits 15:0. The low two
+ * words are the IPv4 address as well; which of the two a rule matches is the family's to say.
+ */
+static void otto_pie_ip_word_read(u32 *ip, u32 *ip_m, struct in6_addr *ip6, struct in6_addr *ip6_m,
+				  int w, u16 data, u16 data_m)
+{
+	ip6->s6_addr16[w] = htons(data);
+	ip6_m->s6_addr16[w] = htons(data_m);
+
+	if (w == 7) {
+		*ip = (*ip & 0xffff0000) | data;
+		*ip_m = (*ip_m & 0xffff0000) | data_m;
+	} else if (w == 6) {
+		*ip = (*ip & 0xffff) | (u32)data << 16;
+		*ip_m = (*ip_m & 0xffff) | (u32)data_m << 16;
+	}
+}
+
 /* Free a PIE entry by writing an empty one. Unlike pie_rule_rm(), which on RTL838x turns
  * off the lookup of the block for the clear command, this leaves the other rules in use.
  * A failed write may or may not have reached the table and is repeated once. An entry
@@ -511,45 +529,22 @@ static void otto_pie_838x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 			pr->field_range_check_m = data_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_SIP0:
-			pr->sip = data;
-			pr->sip_m = data_m;
-			break;
 		case RTL838X_TEMPLATE_FIELD_SIP1:
-			pr->sip = (pr->sip << 16) | data;
-			pr->sip_m = (pr->sip << 16) | data_m;
+			otto_pie_ip_word_read(&pr->sip, &pr->sip_m, &pr->sip6, &pr->sip6_m,
+					      7 - (field_type - RTL838X_TEMPLATE_FIELD_SIP0), data, data_m);
 			break;
-		case RTL838X_TEMPLATE_FIELD_SIP2:
-			pr->is_ipv6 = true;
-			/* Make use of limitiations on the position of the match values */
-			ipv6_addr_set(&pr->sip6, pr->sip, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-			ipv6_addr_set(&pr->sip6_m, pr->sip_m, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-		case RTL838X_TEMPLATE_FIELD_SIP3:
-		case RTL838X_TEMPLATE_FIELD_SIP4:
-		case RTL838X_TEMPLATE_FIELD_SIP5:
-		case RTL838X_TEMPLATE_FIELD_SIP6:
-		case RTL838X_TEMPLATE_FIELD_SIP7:
+		case RTL838X_TEMPLATE_FIELD_SIP2 ... RTL838X_TEMPLATE_FIELD_SIP7:
+			otto_pie_ip_word_read(&pr->sip, &pr->sip_m, &pr->sip6, &pr->sip6_m,
+					      5 - (field_type - RTL838X_TEMPLATE_FIELD_SIP2), data, data_m);
 			break;
 		case RTL838X_TEMPLATE_FIELD_DIP0:
-			pr->dip = data;
-			pr->dip_m = data_m;
-			break;
 		case RTL838X_TEMPLATE_FIELD_DIP1:
-			pr->dip = (pr->dip << 16) | data;
-			pr->dip_m = (pr->dip << 16) | data_m;
+			otto_pie_ip_word_read(&pr->dip, &pr->dip_m, &pr->dip6, &pr->dip6_m,
+					      7 - (field_type - RTL838X_TEMPLATE_FIELD_DIP0), data, data_m);
 			break;
-		case RTL838X_TEMPLATE_FIELD_DIP2:
-			pr->is_ipv6 = true;
-			ipv6_addr_set(&pr->dip6, pr->dip, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-			ipv6_addr_set(&pr->dip6_m, pr->dip_m, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-		case RTL838X_TEMPLATE_FIELD_DIP3:
-		case RTL838X_TEMPLATE_FIELD_DIP4:
-		case RTL838X_TEMPLATE_FIELD_DIP5:
-		case RTL838X_TEMPLATE_FIELD_DIP6:
-		case RTL838X_TEMPLATE_FIELD_DIP7:
+		case RTL838X_TEMPLATE_FIELD_DIP2 ... RTL838X_TEMPLATE_FIELD_DIP7:
+			otto_pie_ip_word_read(&pr->dip, &pr->dip_m, &pr->dip6, &pr->dip6_m,
+					      5 - (field_type - RTL838X_TEMPLATE_FIELD_DIP2), data, data_m);
 			break;
 		case RTL838X_TEMPLATE_FIELD_IP_TOS_PROTO:
 			pr->tos_proto = data;
@@ -898,6 +893,7 @@ int otto_pie_838x_rule_read(struct otto_dsa_priv *priv, int idx, struct  pie_rul
 	otto_pie_838x_rule_dump_raw(r);
 
 	otto_pie_838x_read_templated(r, pr, rtl838x_fixed_templates[(t_select >> (pr->tid * 3)) & 0x7]);
+	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
 
 	otto_pie_838x_read_action(r, pr);
 
@@ -1486,55 +1482,27 @@ static void otto_pie_839x_read_templated(u32 r[], struct pie_rule *pr, enum rtl8
 			pr->itag = data;
 			pr->itag_m = data_m;
 			break;
+		/* A template with the upper words of an address holds IPv6 rules only */
 		case RTL839X_TEMPLATE_FIELD_SIP0:
-			pr->sip = data;
-			pr->sip_m = data_m;
-			break;
 		case RTL839X_TEMPLATE_FIELD_SIP1:
-			pr->sip = (pr->sip << 16) | data;
-			pr->sip_m = (pr->sip << 16) | data_m;
+			otto_pie_ip_word_read(&pr->sip, &pr->sip_m, &pr->sip6, &pr->sip6_m,
+					      7 - (field_type - RTL839X_TEMPLATE_FIELD_SIP0), data, data_m);
 			break;
-		case RTL839X_TEMPLATE_FIELD_SIP2:
+		case RTL839X_TEMPLATE_FIELD_SIP2 ... RTL839X_TEMPLATE_FIELD_SIP7:
 			pr->is_ipv6 = true;
-			/* Make use of limitiations on the position of the match values */
-			ipv6_addr_set(&pr->sip6, pr->sip, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-			ipv6_addr_set(&pr->sip6_m, pr->sip_m, r[5 - i / 2],
-				      r[4 - i / 2], r[3 - i / 2]);
-		case RTL839X_TEMPLATE_FIELD_SIP3:
-		case RTL839X_TEMPLATE_FIELD_SIP4:
-		case RTL839X_TEMPLATE_FIELD_SIP5:
-		case RTL839X_TEMPLATE_FIELD_SIP6:
-		case RTL839X_TEMPLATE_FIELD_SIP7:
+			otto_pie_ip_word_read(&pr->sip, &pr->sip_m, &pr->sip6, &pr->sip6_m,
+					      5 - (field_type - RTL839X_TEMPLATE_FIELD_SIP2), data, data_m);
 			break;
-
 		case RTL839X_TEMPLATE_FIELD_DIP0:
-			pr->dip = (pr->dip & 0xffff0000) | data;
-			pr->dip_m = (pr->dip_m & 0xffff0000) | data_m;
-			pr->dip6.s6_addr16[7] = htons(data);
-			pr->dip6_m.s6_addr16[7] = htons(data_m);
-			break;
-
 		case RTL839X_TEMPLATE_FIELD_DIP1:
-			pr->dip = (pr->dip & 0xffff) | ((u32)data << 16);
-			pr->dip_m = (pr->dip_m & 0xffff) | ((u32)data_m << 16);
-			pr->dip6.s6_addr16[6] = htons(data);
-			pr->dip6_m.s6_addr16[6] = htons(data_m);
+			otto_pie_ip_word_read(&pr->dip, &pr->dip_m, &pr->dip6, &pr->dip6_m,
+					      7 - (field_type - RTL839X_TEMPLATE_FIELD_DIP0), data, data_m);
 			break;
-
-		case RTL839X_TEMPLATE_FIELD_DIP2:
-		case RTL839X_TEMPLATE_FIELD_DIP3:
-		case RTL839X_TEMPLATE_FIELD_DIP4:
-		case RTL839X_TEMPLATE_FIELD_DIP5:
-		case RTL839X_TEMPLATE_FIELD_DIP6:
-		case RTL839X_TEMPLATE_FIELD_DIP7: {
-			int w = 5 - (field_type - RTL839X_TEMPLATE_FIELD_DIP2);
-
+		case RTL839X_TEMPLATE_FIELD_DIP2 ... RTL839X_TEMPLATE_FIELD_DIP7:
 			pr->is_ipv6 = true;
-			pr->dip6.s6_addr16[w] = htons(data);
-			pr->dip6_m.s6_addr16[w] = htons(data_m);
+			otto_pie_ip_word_read(&pr->dip, &pr->dip_m, &pr->dip6, &pr->dip6_m,
+					      5 - (field_type - RTL839X_TEMPLATE_FIELD_DIP2), data, data_m);
 			break;
-		}
 		case RTL839X_TEMPLATE_FIELD_IP_TOS_PROTO:
 			pr->tos_proto = data;
 			pr->tos_proto_m = data_m;
