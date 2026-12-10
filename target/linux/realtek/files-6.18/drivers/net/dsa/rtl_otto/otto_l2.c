@@ -478,6 +478,7 @@ static void otto_l2_838x_fill_entry(u32 r[], struct otto_l2_entry *e)
 		e->mc_portmask_index = (r[0] >> 12) & 0x1ff;
 		e->mc_gip = (r[1] << 20) | (r[2] >> 12);
 		e->rvid = r[2] & 0xfff;
+		e->vid = e->rvid;
 	}
 	if (e->is_ip_mc)
 		e->type = IP4_MULTICAST;
