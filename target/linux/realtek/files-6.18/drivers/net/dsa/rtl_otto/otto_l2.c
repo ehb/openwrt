@@ -450,6 +450,7 @@ static void otto_l2_838x_fill_entry(u32 r[], struct otto_l2_entry *e)
 		e->mc_portmask_index = (r[0] >> 12) & 0x1ff;
 		e->mc_gip = (r[1] << 20) | (r[2] >> 12);
 		e->rvid = r[2] & 0xfff;
+		e->vid = e->rvid;
 	}
 	if (e->is_ip_mc)
 		e->type = IP4_MULTICAST;
@@ -764,7 +765,8 @@ static void otto_l2_839x_fill_entry(u32 r[], struct otto_l2_entry *e)
 			e->vid = e->rvid;
 		}
 	} else { /* IPv4 and IPv6 multicast */
-		e->vid = e->rvid = (r[0] << 20) & 0xfff;
+		e->rvid = (r[0] >> 20) & 0xfff;
+		e->vid = e->rvid;
 		e->mc_gip = r[1];
 		e->mc_portmask_index = (r[2] >> 6) & 0xfff;
 	}
