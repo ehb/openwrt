@@ -342,118 +342,193 @@ int otto_l2_838x_port_new_salrn(int p)
 	return RTL838X_L2_PORT_NEW_SALRN(p);
 }
 
-/* Fills an L2 entry structure from the SoC registers */
-static void otto_l2_838x_fill_entry(u32 r[], struct otto_l2_entry *e)
+/* A field of an RTL83xx L2 table entry: width bits from bit lsb of word w, where word 0
+ * holds bits 95..64 of the entry. The vendor SDK's table field lists give the same as
+ * lsp over the whole entry and len. A field the family does not have has width 0.
+ */
+struct otto_l2_field {
+	u8 w;
+	u8 lsb;
+	u8 width;
+};
+
+#define OTTO_L2_FIELD(_w, _lsb, _len) { .w = (_w), .lsb = (_lsb), .width = (_len) }
+
+/* Where RTL838x and RTL839x keep the fields of an L2 table entry. The MAC and the group IP
+ * of an IP multicast entry run over two words: value = hi << lo.width | lo.
+ */
+struct otto_l2_layout {
+	struct otto_l2_field ip_mc, ip6_mc;
+	struct otto_l2_field mac_hi, mac_lo;
+	struct otto_l2_field vid, rvid;
+	struct otto_l2_field port, is_static, block_da, block_sa, suspended, age;
+	struct otto_l2_field next_hop, nh_vlan_target, nh_route_id;
+	struct otto_l2_field mc_pmsk_idx, mc_vid;
+	struct otto_l2_field gip_hi, gip_lo;
+};
+
+static const struct otto_l2_layout otto_l2_838x_layout = {
+	.ip_mc		= OTTO_L2_FIELD(0, 22, 1),
+	.ip6_mc		= OTTO_L2_FIELD(0, 21, 1),
+	.mac_hi		= OTTO_L2_FIELD(1, 0, 28),
+	.mac_lo		= OTTO_L2_FIELD(2, 12, 20),
+	.vid		= OTTO_L2_FIELD(0, 0, 12),
+	.rvid		= OTTO_L2_FIELD(2, 0, 12),
+	.port		= OTTO_L2_FIELD(0, 12, 5),
+	.is_static	= OTTO_L2_FIELD(0, 19, 1),
+	.block_da	= OTTO_L2_FIELD(1, 30, 1),
+	.block_sa	= OTTO_L2_FIELD(1, 31, 1),
+	.suspended	= OTTO_L2_FIELD(1, 29, 1),
+	.age		= OTTO_L2_FIELD(0, 17, 2),
+	.next_hop	= OTTO_L2_FIELD(1, 28, 1),
+	.nh_vlan_target	= OTTO_L2_FIELD(0, 9, 1),
+	.nh_route_id	= OTTO_L2_FIELD(0, 0, 9),
+	.mc_pmsk_idx	= OTTO_L2_FIELD(0, 12, 9),
+	.mc_vid		= OTTO_L2_FIELD(0, 0, 12),
+	.gip_hi		= OTTO_L2_FIELD(1, 0, 12),
+	.gip_lo		= OTTO_L2_FIELD(2, 12, 20),
+};
+
+/* An L2 multicast entry has no VID of its own on RTL839x: its portmask index sits there */
+static const struct otto_l2_layout otto_l2_839x_layout = {
+	.ip_mc		= OTTO_L2_FIELD(2, 31, 1),
+	.ip6_mc		= OTTO_L2_FIELD(2, 30, 1),
+	.mac_hi		= OTTO_L2_FIELD(0, 0, 20),
+	.mac_lo		= OTTO_L2_FIELD(1, 4, 28),
+	.vid		= OTTO_L2_FIELD(2, 4, 12),
+	.rvid		= OTTO_L2_FIELD(0, 20, 12),
+	.port		= OTTO_L2_FIELD(2, 24, 6),
+	.is_static	= OTTO_L2_FIELD(2, 18, 1),
+	.block_da	= OTTO_L2_FIELD(2, 19, 1),
+	.block_sa	= OTTO_L2_FIELD(2, 20, 1),
+	.suspended	= OTTO_L2_FIELD(2, 17, 1),
+	.age		= OTTO_L2_FIELD(2, 21, 3),
+	.next_hop	= OTTO_L2_FIELD(2, 16, 1),
+	.nh_vlan_target	= OTTO_L2_FIELD(2, 15, 1),
+	.nh_route_id	= OTTO_L2_FIELD(2, 4, 11),
+	.mc_pmsk_idx	= OTTO_L2_FIELD(2, 6, 12),
+	.gip_lo		= OTTO_L2_FIELD(1, 0, 32),
+};
+
+static u32 otto_l2_field_get(const u32 r[], struct otto_l2_field f)
+{
+	if (!f.width)
+		return 0;
+
+	return (r[f.w] >> f.lsb) & GENMASK(f.width - 1, 0);
+}
+
+static void otto_l2_field_set(u32 r[], struct otto_l2_field f, u32 val)
+{
+	if (f.width)
+		r[f.w] |= (val & GENMASK(f.width - 1, 0)) << f.lsb;
+}
+
+static u64 otto_l2_field2_get(const u32 r[], struct otto_l2_field hi, struct otto_l2_field lo)
+{
+	return (u64)otto_l2_field_get(r, hi) << lo.width | otto_l2_field_get(r, lo);
+}
+
+static void otto_l2_field2_set(u32 r[], struct otto_l2_field hi, struct otto_l2_field lo, u64 val)
+{
+	otto_l2_field_set(r, hi, val >> lo.width);
+	otto_l2_field_set(r, lo, val);
+}
+
+/* Fills an L2 entry structure from the three words of an RTL83xx table entry */
+static void otto_l2_83xx_fill_entry(const struct otto_l2_layout *l, u32 r[],
+				    struct otto_l2_entry *e)
 {
 	memset(e, 0, sizeof(*e));
 
-	/* Table contains different entry types, we need to identify the right one:
-	 * Check for MC entries, first
-	 * In contrast to the RTL93xx SoCs, there is no valid bit, use heuristics to
-	 * identify valid entries
-	 */
-	e->is_ip_mc = !!(r[0] & BIT(22));
-	e->is_ipv6_mc = !!(r[0] & BIT(21));
+	e->is_ip_mc = otto_l2_field_get(r, l->ip_mc);
+	e->is_ipv6_mc = otto_l2_field_get(r, l->ip6_mc);
 	e->type = L2_INVALID;
 
-	if (!e->is_ip_mc && !e->is_ipv6_mc) {
-		e->mac[0] = (r[1] >> 20);
-		e->mac[1] = (r[1] >> 12);
-		e->mac[2] = (r[1] >> 4);
-		e->mac[3] = (r[1] & 0xf) << 4 | (r[2] >> 28);
-		e->mac[4] = (r[2] >> 20);
-		e->mac[5] = (r[2] >> 12);
-
-		e->rvid = r[2] & 0xfff;
-		e->vid = r[0] & 0xfff;
-
-		/* Is it a unicast entry? check multicast bit */
-		if (!(e->mac[0] & 1)) {
-			e->is_static = !!((r[0] >> 19) & 1);
-			e->port = (r[0] >> 12) & 0x1f;
-			e->block_da = !!(r[1] & BIT(30));
-			e->block_sa = !!(r[1] & BIT(31));
-			e->suspended = !!(r[1] & BIT(29));
-			e->next_hop = !!(r[1] & BIT(28));
-			if (e->next_hop) {
-				pr_debug("Found next hop entry, need to read extra data\n");
-				e->nh_vlan_target = !!(r[0] & BIT(9));
-				e->nh_route_id = r[0] & 0x1ff;
-				e->vid = e->rvid;
-			}
-			e->age = (r[0] >> 17) & 0x3;
-
-			/* With no valid bit, a unicast entry is in use if it ages,
-			 * blocks, is static or is a next hop (Realtek GPL SDK, dal_maple_l2.c)
-			 */
-			e->valid = e->age || e->block_sa || e->block_da ||
-				   e->is_static || e->next_hop;
-			if (e->valid)
-				e->type = L2_UNICAST;
-		} else { /* L2 multicast */
-			pr_debug("Got L2 MC entry: %08x %08x %08x\n", r[0], r[1], r[2]);
-			e->valid = true;
-			e->type = L2_MULTICAST;
-			e->mc_portmask_index = (r[0] >> 12) & 0x1ff;
-		}
-	} else { /* IPv4 and IPv6 multicast */
+	if (e->is_ip_mc || e->is_ipv6_mc) {
 		e->valid = true;
-		e->mc_portmask_index = (r[0] >> 12) & 0x1ff;
-		e->mc_gip = (r[1] << 20) | (r[2] >> 12);
-		e->rvid = r[2] & 0xfff;
+		e->type = e->is_ipv6_mc ? IP6_MULTICAST : IP4_MULTICAST;
+		e->mc_portmask_index = otto_l2_field_get(r, l->mc_pmsk_idx);
+		e->mc_gip = otto_l2_field2_get(r, l->gip_hi, l->gip_lo);
+		e->rvid = otto_l2_field_get(r, l->rvid);
 		e->vid = e->rvid;
-	}
-	if (e->is_ip_mc)
-		e->type = IP4_MULTICAST;
-	if (e->is_ipv6_mc)
-		e->type = IP6_MULTICAST;
-}
-
-/* Fills the 3 SoC table registers r[] with the information of in the otto_l2_entry */
-static void otto_l2_838x_fill_row(u32 r[], struct otto_l2_entry *e)
-{
-	u64 mac = ether_addr_to_u64(e->mac);
-
-	if (!e->valid) {
-		r[0] = r[1] = r[2] = 0;
 		return;
 	}
 
-	r[0] = e->is_ip_mc ? BIT(22) : 0;
-	r[0] |= e->is_ipv6_mc ? BIT(21) : 0;
+	u64_to_ether_addr(otto_l2_field2_get(r, l->mac_hi, l->mac_lo), e->mac);
+	e->rvid = otto_l2_field_get(r, l->rvid);
 
-	if (!e->is_ip_mc && !e->is_ipv6_mc) {
-		r[1] = mac >> 20;
-		r[2] = (mac & 0xfffff) << 12;
+	if (is_multicast_ether_addr(e->mac)) {
+		e->valid = true;
+		e->type = L2_MULTICAST;
+		e->mc_portmask_index = otto_l2_field_get(r, l->mc_pmsk_idx);
+		e->vid = l->mc_vid.width ? otto_l2_field_get(r, l->mc_vid) : e->rvid;
+		return;
+	}
 
-		/* Is it a unicast entry? check multicast bit */
-		if (!(e->mac[0] & 1)) {
-			r[0] |= e->is_static ? BIT(19) : 0;
-			r[0] |= (e->port & 0x1f) << 12;
-			r[1] |= e->block_da ? BIT(30) : 0;
-			r[1] |= e->block_sa ? BIT(31) : 0;
-			r[1] |= e->suspended ? BIT(29) : 0;
-			r[2] |= e->rvid & 0xfff;
-			/* A next hop holds its ROUTING row where others hold the VID */
-			if (e->next_hop) {
-				r[1] |= BIT(28);
-				r[0] |= e->nh_vlan_target ? BIT(9) : 0;
-				r[0] |= e->nh_route_id & 0x1ff;
-			} else {
-				r[0] |= e->vid;
-			}
-			r[0] |= (e->age & 0x3) << 17;
-		} else { /* L2 Multicast */
-			r[0] |= (e->mc_portmask_index & 0x1ff) << 12;
-			r[2] |= e->rvid & 0xfff;
-			r[0] |= e->vid & 0xfff;
-			pr_debug("FILL MC: %08x %08x %08x\n", r[0], r[1], r[2]);
-		}
-	} else { /* IPv4 and IPv6 multicast */
-		r[0] |= (e->mc_portmask_index & 0x1ff) << 12;
-		r[1] = e->mc_gip >> 20;
-		r[2] = e->mc_gip << 12;
-		r[2] |= e->rvid;
+	e->vid = otto_l2_field_get(r, l->vid);
+	e->is_static = otto_l2_field_get(r, l->is_static);
+	e->port = otto_l2_field_get(r, l->port);
+	e->block_da = otto_l2_field_get(r, l->block_da);
+	e->block_sa = otto_l2_field_get(r, l->block_sa);
+	e->suspended = otto_l2_field_get(r, l->suspended);
+	e->next_hop = otto_l2_field_get(r, l->next_hop);
+	if (e->next_hop) {
+		e->nh_vlan_target = otto_l2_field_get(r, l->nh_vlan_target);
+		e->nh_route_id = otto_l2_field_get(r, l->nh_route_id);
+		e->vid = e->rvid;
+	}
+	e->age = otto_l2_field_get(r, l->age);
+
+	/* With no valid bit, a unicast entry is in use if it ages, blocks, is
+	 * static or is a next hop (Realtek GPL SDK, dal_maple_l2.c and dal_cypress_l2.c)
+	 */
+	e->valid = e->age || e->block_sa || e->block_da || e->is_static || e->next_hop;
+	if (e->valid)
+		e->type = L2_UNICAST;
+}
+
+/* Fills the three words of an RTL83xx table entry from an L2 entry structure */
+static void otto_l2_83xx_fill_row(const struct otto_l2_layout *l, u32 r[], struct otto_l2_entry *e)
+{
+	r[0] = 0;
+	r[1] = 0;
+	r[2] = 0;
+	if (!e->valid)
+		return;
+
+	otto_l2_field_set(r, l->ip_mc, e->is_ip_mc);
+	otto_l2_field_set(r, l->ip6_mc, e->is_ipv6_mc);
+
+	if (e->is_ip_mc || e->is_ipv6_mc) {
+		otto_l2_field_set(r, l->mc_pmsk_idx, e->mc_portmask_index);
+		otto_l2_field2_set(r, l->gip_hi, l->gip_lo, e->mc_gip);
+		otto_l2_field_set(r, l->rvid, e->rvid);
+		return;
+	}
+
+	otto_l2_field2_set(r, l->mac_hi, l->mac_lo, ether_addr_to_u64(e->mac));
+	otto_l2_field_set(r, l->rvid, e->rvid);
+
+	if (is_multicast_ether_addr(e->mac)) {
+		otto_l2_field_set(r, l->mc_pmsk_idx, e->mc_portmask_index);
+		otto_l2_field_set(r, l->mc_vid, e->vid);
+		return;
+	}
+
+	otto_l2_field_set(r, l->is_static, e->is_static);
+	otto_l2_field_set(r, l->port, e->port);
+	otto_l2_field_set(r, l->block_da, e->block_da);
+	otto_l2_field_set(r, l->block_sa, e->block_sa);
+	otto_l2_field_set(r, l->suspended, e->suspended);
+	otto_l2_field_set(r, l->age, e->age);
+	/* A next hop holds its ROUTING row where others hold the VID */
+	if (e->next_hop) {
+		otto_l2_field_set(r, l->next_hop, 1);
+		otto_l2_field_set(r, l->nh_vlan_target, e->nh_vlan_target);
+		otto_l2_field_set(r, l->nh_route_id, e->nh_route_id);
+	} else {
+		otto_l2_field_set(r, l->vid, e->vid);
 	}
 }
 
@@ -469,7 +544,7 @@ u64 otto_l2_838x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 	/* Access L2 Table 0 */
 	otto_table_read(RTL8380_TBL_L2_UC, idx, &r);
 
-	otto_l2_838x_fill_entry(r, e);
+	otto_l2_83xx_fill_entry(&otto_l2_838x_layout, r, e);
 	if (!e->valid)
 		return 0;
 
@@ -482,7 +557,7 @@ void otto_l2_838x_write_entry_using_hash(struct otto_dsa_priv *priv,
 	u32 r[3];
 	u32 idx = (0 << 14) | (hash << 2) | pos; /* Access SRAM, with hash and at pos in bucket */
 
-	otto_l2_838x_fill_row(r, e);
+	otto_l2_83xx_fill_row(&otto_l2_838x_layout, r, e);
 
 	/* Access L2 Table 0 */
 	otto_table_write(RTL8380_TBL_L2_UC, idx, &r);
@@ -495,7 +570,7 @@ u64 otto_l2_838x_read_cam(int idx, struct otto_l2_entry *e)
 	/* Access L2 Table 1 */
 	otto_table_read(RTL8380_TBL_L2_CAM_UC, idx, &r);
 
-	otto_l2_838x_fill_entry(r, e);
+	otto_l2_83xx_fill_entry(&otto_l2_838x_layout, r, e);
 	if (!e->valid)
 		return 0;
 
@@ -509,7 +584,7 @@ void otto_l2_838x_write_cam(int idx, struct otto_l2_entry *e)
 {
 	u32 r[3];
 
-	otto_l2_838x_fill_row(r, e);
+	otto_l2_83xx_fill_row(&otto_l2_838x_layout, r, e);
 
 	/* Access L2 Table 1 */
 	otto_table_write(RTL8380_TBL_L2_CAM_UC, idx, &r);
@@ -665,117 +740,6 @@ int otto_l2_839x_port_new_salrn(int p)
 	return RTL839X_L2_PORT_NEW_SALRN(p);
 }
 
-static void otto_l2_839x_fill_entry(u32 r[], struct otto_l2_entry *e)
-{
-	memset(e, 0, sizeof(*e));
-
-	/* Table contains different entry types, we need to identify the right one:
-	 * Check for MC entries, first
-	 */
-	e->is_ip_mc = !!(r[2] & BIT(31));
-	e->is_ipv6_mc = !!(r[2] & BIT(30));
-	e->type = L2_INVALID;
-	if (!e->is_ip_mc && !e->is_ipv6_mc) {
-		e->mac[0] = (r[0] >> 12);
-		e->mac[1] = (r[0] >> 4);
-		e->mac[2] = ((r[1] >> 28) | (r[0] << 4));
-		e->mac[3] = (r[1] >> 20);
-		e->mac[4] = (r[1] >> 12);
-		e->mac[5] = (r[1] >> 4);
-
-		e->vid = (r[2] >> 4) & 0xfff;
-		e->rvid = (r[0] >> 20) & 0xfff;
-
-		/* Is it a unicast entry? check multicast bit */
-		if (!(e->mac[0] & 1)) {
-			e->is_static = !!((r[2] >> 18) & 1);
-			e->port = (r[2] >> 24) & 0x3f;
-			e->block_da = !!(r[2] & (1 << 19));
-			e->block_sa = !!(r[2] & (1 << 20));
-			e->suspended = !!(r[2] & (1 << 17));
-			e->next_hop = !!(r[2] & (1 << 16));
-			if (e->next_hop) {
-				pr_debug("Found next hop entry, need to read data\n");
-				e->nh_vlan_target = !!(r[2] & BIT(15));
-				e->nh_route_id = (r[2] >> 4) & 0x1ff;
-				e->vid = e->rvid;
-			}
-			e->age = (r[2] >> 21) & 0x7;
-			e->valid = true;
-			if (!(r[2] & 0xc0fd0000)) /* Check for valid entry */
-				e->valid = false;
-			else
-				e->type = L2_UNICAST;
-		} else {
-			e->valid = true;
-			e->type = L2_MULTICAST;
-			e->mc_portmask_index = (r[2] >> 6) & 0xfff;
-			e->vid = e->rvid;
-		}
-	} else { /* IPv4 and IPv6 multicast */
-		e->rvid = (r[0] >> 20) & 0xfff;
-		e->vid = e->rvid;
-		e->mc_gip = r[1];
-		e->mc_portmask_index = (r[2] >> 6) & 0xfff;
-	}
-	if (e->is_ip_mc) {
-		e->valid = true;
-		e->type = IP4_MULTICAST;
-	}
-	if (e->is_ipv6_mc) {
-		e->valid = true;
-		e->type = IP6_MULTICAST;
-	}
-	/* pr_debug("%s: vid %d, rvid: %d\n", __func__, e->vid, e->rvid); */
-}
-
-/* Fills the 3 SoC table registers r[] with the information in the otto_l2_entry */
-static void otto_l2_839x_fill_row(u32 r[], struct otto_l2_entry *e)
-{
-	if (!e->valid) {
-		r[0] = r[1] = r[2] = 0;
-		return;
-	}
-
-	r[2] = e->is_ip_mc ? BIT(31) : 0;
-	r[2] |= e->is_ipv6_mc ? BIT(30) : 0;
-
-	if (!e->is_ip_mc  && !e->is_ipv6_mc) {
-		r[0] = ((u32)e->mac[0]) << 12;
-		r[0] |= ((u32)e->mac[1]) << 4;
-		r[0] |= ((u32)e->mac[2]) >> 4;
-		r[1] = ((u32)e->mac[2]) << 28;
-		r[1] |= ((u32)e->mac[3]) << 20;
-		r[1] |= ((u32)e->mac[4]) << 12;
-		r[1] |= ((u32)e->mac[5]) << 4;
-
-		if (!(e->mac[0] & 1)) { /* Not multicast */
-			r[2] |= e->is_static ? BIT(18) : 0;
-			r[0] |= ((u32)e->rvid) << 20;
-			r[2] |= e->port << 24;
-			r[2] |= e->block_da ? BIT(19) : 0;
-			r[2] |= e->block_sa ? BIT(20) : 0;
-			r[2] |= e->suspended ? BIT(17) : 0;
-			r[2] |= (e->age & 0x7) << 21;
-			if (e->next_hop) {
-				r[2] |= BIT(16);
-				r[2] |= e->nh_vlan_target ? BIT(15) : 0;
-				r[2] |= (e->nh_route_id & 0x7ff) << 4;
-			} else {
-				r[2] |= e->vid << 4;
-			}
-			pr_debug("Write L2 NH: %08x %08x %08x\n", r[0], r[1], r[2]);
-		} else {  /* L2 Multicast */
-			r[0] |= ((u32)e->rvid) << 20;
-			r[2] |= ((u32)e->mc_portmask_index) << 6;
-		}
-	} else { /* IPv4 or IPv6 MC entry */
-		r[0] = ((u32)e->rvid) << 20;
-		r[1] = e->mc_gip;
-		r[2] |= ((u32)e->mc_portmask_index) << 6;
-	}
-}
-
 /* Read an L2 UC or MC entry out of a hash bucket of the L2 forwarding table
  * hash is the id of the bucket and pos is the position of the entry in that bucket
  * The data read from the SoC is filled into otto_l2_entry
@@ -787,7 +751,7 @@ u64 otto_l2_839x_read_entry_using_hash(u32 hash, u32 pos, struct otto_l2_entry *
 
 	otto_table_read(RTL8390_TBL_L2_UC, idx, &r);
 
-	otto_l2_839x_fill_entry(r, e);
+	otto_l2_83xx_fill_entry(&otto_l2_839x_layout, r, e);
 	if (!e->valid)
 		return 0;
 
@@ -800,7 +764,7 @@ void otto_l2_839x_write_entry_using_hash(struct otto_dsa_priv *priv,
 	u32 r[3];
 	u32 idx = (0 << 14) | (hash << 2) | pos; /* Access SRAM, with hash and at pos in bucket */
 
-	otto_l2_839x_fill_row(r, e);
+	otto_l2_83xx_fill_row(&otto_l2_839x_layout, r, e);
 
 	otto_table_write(RTL8390_TBL_L2_UC, idx, &r);
 }
@@ -812,7 +776,7 @@ u64 otto_l2_839x_read_cam(int idx, struct otto_l2_entry *e)
 	/* Access L2 Table 1 */
 	otto_table_read(RTL8390_TBL_L2_CAM_UC, idx, &r);
 
-	otto_l2_839x_fill_entry(r, e);
+	otto_l2_83xx_fill_entry(&otto_l2_839x_layout, r, e);
 	if (!e->valid)
 		return 0;
 
@@ -826,7 +790,7 @@ void otto_l2_839x_write_cam(int idx, struct otto_l2_entry *e)
 {
 	u32 r[3];
 
-	otto_l2_839x_fill_row(r, e);
+	otto_l2_83xx_fill_row(&otto_l2_839x_layout, r, e);
 
 	/* Access L2 Table 1 */
 	otto_table_write(RTL8390_TBL_L2_CAM_UC, idx, &r);
