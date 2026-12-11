@@ -919,30 +919,40 @@ static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
 	return mc_group;
 }
 
-static u64 otto_fdb_mc_group_add_port(struct otto_dsa_priv *priv, int mc_group, int port)
+static int otto_fdb_mc_group_add_port(struct otto_dsa_priv *priv, int mc_group, int port)
 {
-	u64 portmask = priv->r->l2_read_mcast_pmask(mc_group);
+	u64 portmask;
+	int ret;
 
 	pr_debug("%s: %d\n", __func__, port);
+
+	ret = priv->r->l2_read_mcast_pmask(mc_group, &portmask);
+	if (ret)
+		return ret;
 
 	portmask |= BIT_ULL(port);
 	priv->r->l2_write_mcast_pmask(mc_group, portmask);
 
-	return portmask;
+	return 0;
 }
 
-static u64 otto_fdb_mc_group_del_port(struct otto_dsa_priv *priv, int mc_group, int port)
+static int otto_fdb_mc_group_del_port(struct otto_dsa_priv *priv, int mc_group, int port,
+				      u64 *portmask)
 {
-	u64 portmask = priv->r->l2_read_mcast_pmask(mc_group);
+	int ret;
 
 	pr_debug("%s: %d\n", __func__, port);
 
-	portmask &= ~BIT_ULL(port);
-	priv->r->l2_write_mcast_pmask(mc_group, portmask);
-	if (!portmask)
+	ret = priv->r->l2_read_mcast_pmask(mc_group, portmask);
+	if (ret)
+		return ret;
+
+	*portmask &= ~BIT_ULL(port);
+	priv->r->l2_write_mcast_pmask(mc_group, *portmask);
+	if (!*portmask)
 		clear_bit(mc_group, priv->mc_group_bm);
 
-	return portmask;
+	return 0;
 }
 
 static void otto_fdb_mc_entry_setup(struct otto_l2_entry *e, int vid, u64 mac, int mc_group)
@@ -983,8 +993,8 @@ static bool otto_fdb_mac_is_unsnoop(const unsigned char *addr)
  * the entry: a member that leaves the LAG (and the bridge) must not take the
  * group of the remaining members with it. Caller must hold priv->reg_mutex.
  */
-static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
-					  int mc_group, int port)
+static int otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
+					  int mc_group, int port, u64 *portmask)
 {
 	int g;
 
@@ -996,7 +1006,7 @@ static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
 
 		priv->mc_lag_del[mc_group] |= BIT_ULL(port);
 		if ((priv->mc_lag_del[mc_group] & members) != members)
-			return priv->r->l2_read_mcast_pmask(mc_group);
+			return priv->r->l2_read_mcast_pmask(mc_group, portmask);
 
 		/* Only this LAG's bits: another LAG may share the group */
 		priv->mc_lag_del[mc_group] &= ~members;
@@ -1004,7 +1014,7 @@ static u64 otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
 		break;
 	}
 
-	return otto_fdb_mc_group_del_port(priv, mc_group, port);
+	return otto_fdb_mc_group_del_port(priv, mc_group, port, portmask);
 }
 
 int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
@@ -1046,8 +1056,7 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 		if (!otto_fdb_mdb_entry_valid(&e))
 			return -EIO;
 
-		otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-		return 0;
+		return otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
 	}
 
 	mc_group = otto_fdb_mc_group_alloc(priv, port);
@@ -1067,7 +1076,7 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	u64 seed, portmask, mac = ether_addr_to_u64(mdb->addr);
 	struct otto_dsa_priv *priv = ds->priv;
 	struct otto_l2_entry e;
-	int idx, vid;
+	int idx, vid, ret;
 
 	pr_debug("In %s, port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
 
@@ -1096,7 +1105,9 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	if (!otto_fdb_mdb_entry_valid(&e))
 		return -EIO;
 
-	portmask = otto_fdb_mc_group_del_lag_port(priv, e.mc_portmask_index, port);
+	ret = otto_fdb_mc_group_del_lag_port(priv, e.mc_portmask_index, port, &portmask);
+	if (ret)
+		return ret;
 	if (!portmask) {
 		e.valid = false;
 		otto_l2_write(priv, idx, &e);
@@ -1157,13 +1168,16 @@ static void otto_fdb_dump_entry(struct seq_file *m, struct otto_dsa_priv *priv,
 				   e->mc_gip, e->mc_sip, e->vid, e->rvid);
 		}
 
-		portmask = priv->r->l2_read_mcast_pmask(e->mc_portmask_index);
 		seq_printf(m, "  index %u ports", e->mc_portmask_index);
-		for (int i = 0; i < 64; i++) {
-			if (portmask & BIT_ULL(i))
-				seq_printf(m, " %d", i);
+		if (priv->r->l2_read_mcast_pmask(e->mc_portmask_index, &portmask)) {
+			seq_puts(m, " (read failed)\n");
+		} else {
+			for (int i = 0; i < 64; i++) {
+				if (portmask & BIT_ULL(i))
+					seq_printf(m, " %d", i);
+			}
+			seq_puts(m, "\n");
 		}
-		seq_puts(m, "\n");
 	}
 
 	seq_puts(m, "\n");

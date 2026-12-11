@@ -96,7 +96,7 @@ void otto_l2_838x_write_entry_using_hash(struct otto_dsa_priv *priv,
 					 u32 hash, u32 pos, struct otto_l2_entry *e);
 u64 otto_l2_838x_read_cam(int idx, struct otto_l2_entry *e);
 void otto_l2_838x_write_cam(int idx, struct otto_l2_entry *e);
-u64 otto_l2_838x_read_mcast_pmask(int idx);
+int otto_l2_838x_read_mcast_pmask(int idx, u64 *portmask);
 void otto_l2_838x_write_mcast_pmask(int idx, u64 portmask);
 void otto_l2_838x_learning_setup(struct otto_dsa_priv *priv);
 void otto_l2_838x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable);
@@ -114,7 +114,7 @@ void otto_l2_839x_write_entry_using_hash(struct otto_dsa_priv *priv,
 					 u32 hash, u32 pos, struct otto_l2_entry *e);
 u64 otto_l2_839x_read_cam(int idx, struct otto_l2_entry *e);
 void otto_l2_839x_write_cam(int idx, struct otto_l2_entry *e);
-u64 otto_l2_839x_read_mcast_pmask(int idx);
+int otto_l2_839x_read_mcast_pmask(int idx, u64 *portmask);
 void otto_l2_839x_write_mcast_pmask(int idx, u64 portmask);
 void otto_l2_839x_learning_setup(struct otto_dsa_priv *priv);
 void otto_l2_839x_enable_learning(struct otto_dsa_priv *priv, int port, bool enable);
@@ -134,7 +134,7 @@ void otto_l2_930x_write_entry_using_hash(struct otto_dsa_priv *priv,
 					 u32 hash, u32 pos, struct otto_l2_entry *e);
 u64 otto_l2_930x_read_cam(int idx, struct otto_l2_entry *e);
 void otto_l2_930x_write_cam(int idx, struct otto_l2_entry *e);
-u64 otto_l2_930x_read_mcast_pmask(int idx);
+int otto_l2_930x_read_mcast_pmask(int idx, u64 *portmask);
 void otto_l2_930x_write_mcast_pmask(int idx, u64 portmask);
 int otto_l2_930x_fast_age(struct otto_dsa_priv *priv, int port, int vid);
 int otto_l2_930x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec);
@@ -151,7 +151,7 @@ void otto_l2_931x_enable_learning(struct otto_dsa_priv *priv, int port, bool ena
 void otto_l2_931x_set_uc_lm_act(struct otto_dsa_priv *priv, int port, u32 action);
 void otto_l2_931x_enable_flood(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_l2_931x_enable_bcast_flood(struct otto_dsa_priv *priv, int port, bool enable);
-u64 otto_l2_931x_read_mcast_pmask(int idx);
+int otto_l2_931x_read_mcast_pmask(int idx, u64 *portmask);
 void otto_l2_931x_write_mcast_pmask(int idx, u64 portmask);
 int otto_l2_931x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec);
 int otto_l2_931x_fast_age(struct otto_dsa_priv *priv, int port, int vid);
