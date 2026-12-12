@@ -198,8 +198,6 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 
 		dev_dbg(priv->dev, "match VLAN\n");
 		flow_rule_match_vlan(rule, &match);
-		if (match.mask->vlan_priority || match.mask->vlan_dei)
-			return -EOPNOTSUPP;
 		/* cls_flower has the type behind the tag in KEY_BASIC as well,
 		 * which the frame type was taken from
 		 */
@@ -215,7 +213,8 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		 * rule; only reject a TPID the PIE cannot match on.
 		 */
 		if (match.mask->vlan_tpid &&
-		    match.key->vlan_tpid != htons(ETH_P_8021Q))
+		    (match.mask->vlan_tpid != htons(0xffff) ||
+		     match.key->vlan_tpid != htons(ETH_P_8021Q)))
 			return -EOPNOTSUPP;
 		if (match.mask->vlan_id && match.mask->vlan_id != VLAN_VID_MASK)
 			return -EOPNOTSUPP;
@@ -225,14 +224,19 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		flow->rule.mask.itag_exist = true;
 		flow->rule.mask.otag_exist = true;
 
+		flow->rule.itag = ((u16)match.key->vlan_priority << 13) |
+				  ((u16)match.key->vlan_dei << 12);
+		flow->rule.itag_m = ((u16)match.mask->vlan_priority << 13) |
+				    ((u16)match.mask->vlan_dei << 12);
+
 		/* The VID field holds the PVID for a priority tag (VID 0) */
 		if (match.mask->vlan_id) {
 			flow->rule.key.itag_fmt = !match.key->vlan_id;
 			flow->rule.mask.itag_fmt = true;
 		}
 		if (match.key->vlan_id) {
-			flow->rule.itag = match.key->vlan_id;
-			flow->rule.itag_m = match.mask->vlan_id;
+			flow->rule.itag |= match.key->vlan_id;
+			flow->rule.itag_m |= match.mask->vlan_id;
 		}
 	} else if (flow->rule.mask.frame_type && !otto_tc_rule_is_nft(rule)) {
 		/* For tc the protocol of a tagged frame is that of its tag, but
