@@ -1105,6 +1105,9 @@ static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
 	if (pr->itag_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ITAG))
 		return -1;
 
+	if (pr->tos_proto_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_IP_TOS_PROTO))
+		return -1;
+
 	if (pr->sport_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_L4_SPORT))
 		return -1;
 
@@ -2005,6 +2008,9 @@ static int otto_pie_839x_verify_template(struct pie_rule *pr, int t)
 	if (pr->itag_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ITAG))
 		return -1;
 
+	if (pr->tos_proto_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_IP_TOS_PROTO))
+		return -1;
+
 	if (pr->sport_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_L4_SPORT))
 		return -1;
 
@@ -2643,6 +2649,9 @@ static int otto_pie_930x_verify_template(struct pie_rule *pr, int t)
 		return -1;
 
 	if (pr->itag_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_VLAN))
+		return -1;
+
+	if (pr->tos_proto_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_IP_TOS_PROTO))
 		return -1;
 
 	if (pr->sport_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_L4_SPORT))
@@ -3288,6 +3297,9 @@ static int otto_pie_931x_verify_template(struct pie_rule *pr, int t)
 		return -1;
 
 	if (pr->itag_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_VLAN))
+		return -1;
+
+	if (pr->tos_proto_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_IP_TOS_PROTO))
 		return -1;
 
 	if (pr->sport_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_L4_SPORT))
