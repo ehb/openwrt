@@ -515,7 +515,8 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv)
 		regmap_write(priv->map, RTL838X_SCHED_P_TYPE_CTRL(i), 0);
 		regmap_write(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(i),
 			     RTL838X_SCHED_P_EGR_RATE_MAX);
-		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
+		regmap_write(priv->map, RTL838X_SCHED_LB_CTRL(i),
+			     RTL838X_SCHED_LB_CTRL_P_EGR_LB_EN);
 	}
 
 	for (int q = 0; q < MAX_PRIOS; q += 2)

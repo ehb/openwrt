@@ -59,8 +59,6 @@ struct rtl83xx_flow {
 #define RTL838X_IGR_BWCTRL_P_RATE(port)		(0xAC58 + ((port) * 4))
 #define RTL838X_IGR_BWCTRL_P_RATE_MAX		GENMASK(15, 0)
 
-#define RTL838X_SCHED_LB_CTRL_P_EGR_LB_EN	BIT(8)
-
 #define RTL930X_BANDWIDTH_CTRL_EGRESS(port)	(0x7660 + (port * 16))
 #define RTL930X_BANDWIDTH_CTRL_INGRESS(port)	(0x8068 + (port * 4))
 #define RTL930X_BANDWIDTH_CTRL_QUEUE_SET0(port, queue) \
@@ -1658,15 +1656,27 @@ int otto_tc_930x_port_rate_police_del(struct dsa_switch *ds, int port,
 	return 0;
 }
 
-/* Only the shaper of the whole port (queue below 0) is supported */
+/* A queue below 0 is the shaper of the whole port and a rate of 0 switches the shaper off */
 int otto_tc_838x_egress_shaper_set(struct otto_dsa_priv *priv, int port, int queue,
 				   u64 rate_bytes_ps, u32 burst)
 {
 	u64 rate = div_u64(rate_bytes_ps, 2000);
 	int err;
 
-	if (queue >= 0)
-		return -EOPNOTSUPP;
+	if (queue >= 0) {
+		if (!rate_bytes_ps)
+			return regmap_clear_bits(priv->map, RTL838X_SCHED_LB_CTRL(port),
+						 BIT(queue));
+		if (!rate)
+			return -EINVAL;
+
+		rate = min_t(u64, rate, RTL838X_SCHED_P_EGR_RATE_MAX);
+		err = regmap_write(priv->map, RTL838X_SCHED_Q_EGR_RATE_CTRL(port, queue), rate);
+		if (err)
+			return err;
+
+		return regmap_set_bits(priv->map, RTL838X_SCHED_LB_CTRL(port), BIT(queue));
+	}
 
 	/* The ports use WFQ, which needs the leaky bucket of the port enabled: switch the
 	 * shaper off by the highest rate, as the vendor SDK does, and keep the bucket on
@@ -2574,7 +2584,9 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 		else
 			tbf->rate_bytes_ps = rate->rate_bytes_ps;
 		max_size = qopt->replace_params.max_size;
-		tbf->burst = min(max_size, priv->r->tc_max_burst);
+		tbf->burst = min(max_size,
+				 queue >= 0 && priv->r->tc_queue_max_burst ?
+				 priv->r->tc_queue_max_burst : priv->r->tc_max_burst);
 		break;
 	case TC_TBF_DESTROY:
 		if (prev->handle == qopt->handle) {

@@ -10,12 +10,15 @@ struct otto_dsa_priv;
 struct tc_red_qopt_offload_params;
 
 #define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
+#define RTL838X_SCHED_LB_CTRL_P_EGR_LB_EN	BIT(8)
 #define RTL838X_SCHED_P_EGR_RATE_CTRL(p)	(0xC008 + (((p) << 7)))
+#define RTL838X_SCHED_Q_EGR_RATE_CTRL(p, q)	(0xC00C + ((p) << 7) + ((q) << 2))
 #define RTL838X_SCHED_P_EGR_RATE_MAX		GENMASK(17, 0)
-/* SCHED_LB_THR.WFQ_LB_SIZE, the bucket of the port rate of a WFQ port, shared by all
- * ports; the driver leaves it at its reset value
+/* SCHED_LB_THR.WFQ_LB_SIZE and APR_LB_SIZE, the buckets of the port WFQ shaper and the
+ * per-queue APR shapers, shared by all ports; the driver leaves them at their reset values
  */
 #define RTL838X_SCHED_WFQ_LB_SIZE		1080
+#define RTL838X_SCHED_APR_LB_SIZE		32768
 
 #define RTL930X_PORT_TBL_IDX_CTRL(port)		(0x9B20 + (((port) / 16) * 4))
 #define RTL931X_PORT_TBL_IDX_CTRL(port)		(0x9064 + (((port) / 16) * 4))

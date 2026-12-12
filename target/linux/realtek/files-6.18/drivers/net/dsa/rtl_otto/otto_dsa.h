@@ -544,6 +544,7 @@ struct otto_dsa_cfg {
 	int (*tc_egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				    u64 rate_bytes_ps, u32 burst);
 	u32 tc_max_burst;
+	u32 tc_queue_max_burst;
 	int sflow_ctrl;
 	void (*qos_init)(struct otto_dsa_priv *priv);
 	int (*trk_mbr_ctr)(int group);

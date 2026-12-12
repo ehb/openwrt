@@ -208,6 +208,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.qos_queue_limit_set = otto_qos_838x_queue_limit_set,
 	.tc_egress_shaper_set = otto_tc_838x_egress_shaper_set,
 	.tc_max_burst = RTL838X_SCHED_WFQ_LB_SIZE,
+	.tc_queue_max_burst = RTL838X_SCHED_APR_LB_SIZE,
 	.qos_init = otto_qos_838x_init,
 	.lag_set_distribution_algorithm = otto_lag_838x_set_distribution_algorithm,
 	.lag_set_port_members = otto_lag_83xx_set_port_members,
