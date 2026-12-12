@@ -2324,6 +2324,8 @@ static void otto_tc_ets_apply(struct otto_dsa_priv *priv, int port)
 
 	if (!offload)
 		otto_qos_queue_sched_reset(priv, port);
+	if (priv->r->qos_queue_limit_set)
+		priv->r->qos_queue_limit_set(priv, port, offload);
 
 	if (offload && !pp->ets_offloaded)
 		otto_tc_qdisc_stats(priv, port, -1, &pp->ets_stats, NULL, false);

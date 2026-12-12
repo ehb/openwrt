@@ -42,7 +42,20 @@
 #define RTL838X_RMK_IPRI_CTRL			(0xA460)
 #define RTL838X_RMK_OPRI_CTRL			(0xA464)
 #define RTL838X_SCHED_P_TYPE_CTRL(p)		(0xC04C + (((p) << 7)))
+#define RTL838X_SCHED_Q_CTRL(p, q)		(0xC02C + ((p) << 7) + ((q) << 2))
+#define RTL838X_SCHED_Q_BORW_TKN		BIT(8)
+#define RTL838X_SCHED_Q_STRICT			BIT(7)
+#define RTL838X_SCHED_Q_WEIGHT			GENMASK(6, 0)
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
+#define RTL838X_FC_P_EGR_DROP_ALWAYS		BIT(11)
+#define RTL838X_FC_P_EGR_DROP_RXCNGST_IGNORE	BIT(10)
+#define RTL838X_FC_P_EGR_DROP_QUEUES		GENMASK(7, 0)
+#define RTL838X_FC_P_EGR_THR_SET(p)		(0xB7F0 + (((p) >> 4) << 2))
+#define RTL838X_FC_P_EGR_THR_SET_MASK(p)	(0x3 << (((p) & 0xf) << 1))
+/* Each word has two queues, the odd one in the upper half, and the first word queues 7 and 6 */
+#define RTL838X_FC_Q_EGR_DROP_THR(set, q)	(0xB808 + ((set) << 4) + (((7 - (q)) >> 1) << 2))
+#define RTL838X_FC_Q_EGR_DROP_THR_ODD		GENMASK(26, 16)
+#define RTL838X_FC_Q_EGR_DROP_THR_EVEN		GENMASK(10, 0)
 
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))
 #define RTL931X_PRI_SEL_TBL_CTRL(group)		(0x9074 + ((group) * 8))
@@ -158,6 +171,44 @@ int otto_qos_838x_set_egress_rate(struct otto_dsa_priv *priv, int port, u32 rate
 	regmap_write(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(port), rate);
 
 	return old_rate;
+}
+
+void otto_qos_838x_queue_sched_set(struct otto_dsa_priv *priv, int port, int queue, u32 weight,
+				   bool strict)
+{
+	u32 v = RTL838X_SCHED_Q_BORW_TKN;
+
+	/* On RTL838x (STRICT=1, WEIGHT=0) is pure strict priority; a non-zero weight with
+	 * STRICT=1 runs WFQ among strict queues instead. Keep Q_BORW_TKN set so idle queues
+	 * lend their unused WFQ bandwidth to active ones.
+	 */
+	if (strict)
+		v |= RTL838X_SCHED_Q_STRICT;
+	else
+		v |= FIELD_PREP(RTL838X_SCHED_Q_WEIGHT,
+				clamp_t(u32, weight, 1, FIELD_MAX(RTL838X_SCHED_Q_WEIGHT)));
+
+	regmap_write(priv->map, RTL838X_SCHED_Q_CTRL(port, queue), v);
+}
+
+/* By default nothing limits the queues of a port that is too slow for what it
+ * gets, until they fill 816 of the 2048 pages of the packet buffer. From then on
+ * every queue of every port loses what exceeds its threshold of 36 pages: bursts
+ * in the queue with strict priority as well as those to other ports. A port with
+ * a limit uses threshold set 1, whose queues stay below that mark together. Queue
+ * 0 gets the most, as it has all traffic without a priority, and TCP needs room.
+ */
+static const u16 otto_qos_838x_queue_limits[MAX_PRIOS] = { 256, 64, 64, 64, 64, 64, 64, 96 };
+
+void otto_qos_838x_queue_limit_set(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	regmap_update_bits(priv->map, RTL838X_FC_P_EGR_THR_SET(port),
+			   RTL838X_FC_P_EGR_THR_SET_MASK(port),
+			   enable ? 1 << __ffs(RTL838X_FC_P_EGR_THR_SET_MASK(port)) : 0);
+	regmap_write(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(port),
+		     enable ? RTL838X_FC_P_EGR_DROP_ALWAYS |
+			      RTL838X_FC_P_EGR_DROP_RXCNGST_IGNORE |
+			      RTL838X_FC_P_EGR_DROP_QUEUES : 0);
 }
 
 /* Sets the rate limit, 10MBit/s is equal to a rate value of 625 */
@@ -417,6 +468,7 @@ out:
 
 void otto_qos_838x_init(struct otto_dsa_priv *priv)
 {
+	struct dsa_port *dp;
 	u32 v = 0;
 
 	pr_info("Setting up RTL838X QoS\n");
@@ -464,6 +516,19 @@ void otto_qos_838x_init(struct otto_dsa_priv *priv)
 		regmap_write(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(i),
 			     RTL838X_SCHED_P_EGR_RATE_MAX);
 		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
+	}
+
+	for (int q = 0; q < MAX_PRIOS; q += 2)
+		regmap_update_bits(priv->map, RTL838X_FC_Q_EGR_DROP_THR(1, q),
+				   RTL838X_FC_Q_EGR_DROP_THR_ODD | RTL838X_FC_Q_EGR_DROP_THR_EVEN,
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_ODD,
+					      otto_qos_838x_queue_limits[q + 1]) |
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_EVEN,
+					      otto_qos_838x_queue_limits[q]));
+
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		otto_qos_queue_sched_reset(priv, dp->index);
+		otto_qos_838x_queue_limit_set(priv, dp->index, false);
 	}
 
 	/* Enable egress drop allways on */

@@ -536,6 +536,8 @@ struct otto_dsa_cfg {
 	void (*led_init)(struct otto_dsa_priv *priv);
 	void (*qos_queue_sched_set)(struct otto_dsa_priv *priv, int port, int queue, u32 weight,
 				    bool strict);
+	/* Keep the queues of a port from filling the packet buffer, optional */
+	void (*qos_queue_limit_set)(struct otto_dsa_priv *priv, int port, bool enable);
 	int (*qos_red_set)(struct otto_dsa_priv *priv, int port,
 			   const struct tc_red_qopt_offload_params **p);
 	void (*qos_queue_drops_update)(struct otto_dsa_priv *priv, int port);
