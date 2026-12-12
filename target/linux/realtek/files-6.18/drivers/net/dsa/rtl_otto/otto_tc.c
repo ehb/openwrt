@@ -96,6 +96,7 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			 BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_IP) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
 	if (dissector->used_keys & ~supported_keys) {
 		dev_err(priv->dev, "unsupported TC keys: used_keys = 0x%llx\n",
@@ -206,6 +207,21 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		flow->rule.dip6_m = match.mask->dst;
 		flow->rule.sip6 = match.key->src;
 		flow->rule.sip6_m = match.mask->src;
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IP)) {
+		struct flow_match_ip match;
+
+		dev_dbg(priv->dev, "match IP\n");
+		flow_rule_match_ip(rule, &match);
+		if (match.mask->ttl)
+			return -EOPNOTSUPP;
+		if (match.mask->tos) {
+			if (flow->rule.frame_type < 2)
+				return -EOPNOTSUPP;
+			flow->rule.tos_proto |= (u16)match.key->tos << 8;
+			flow->rule.tos_proto_m |= (u16)match.mask->tos << 8;
+		}
 	}
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
