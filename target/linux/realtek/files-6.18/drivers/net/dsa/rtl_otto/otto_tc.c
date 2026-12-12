@@ -42,6 +42,7 @@ struct rtl83xx_flow {
 	const void *mask;	/* flower's mask, shared by its filters of one pref, NULL for nft */
 	u32 mask_seq;		/* when flower added that mask */
 	int move_to;
+	bool unmatched;		/* indev names another port: can never match here */
 };
 
 #define OTTO_TC_POLICER_RATE_UNIT		2000	/* bytes per second */
@@ -117,7 +118,8 @@ static bool otto_tc_rule_is_nft(const struct flow_rule *rule)
 }
 
 static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
-				   struct flow_rule *rule, struct rtl83xx_flow *flow)
+				   struct flow_rule *rule, struct rtl83xx_flow *flow,
+				   int ingress_port)
 {
 	struct flow_dissector *dissector = rule->match.dissector;
 	struct flow_match_control control;
@@ -134,6 +136,7 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 
 	supported_keys = BIT_ULL(FLOW_DISSECTOR_KEY_CONTROL) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_META) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
@@ -145,6 +148,36 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		dev_err(priv->dev, "unsupported TC keys: used_keys = 0x%llx\n",
 			dissector->used_keys & ~supported_keys);
 		return -EOPNOTSUPP;
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_META)) {
+		struct flow_match_meta match;
+
+		dev_dbg(priv->dev, "match META\n");
+		flow_rule_match_meta(rule, &match);
+		if (match.mask->l2_miss || match.mask->ingress_iftype)
+			return -EOPNOTSUPP;
+		if (match.mask->ingress_ifindex) {
+			struct net_device *indev;
+			int in_port = -EINVAL;
+
+			if (match.mask->ingress_ifindex != ~0)
+				return -EOPNOTSUPP;
+
+			rcu_read_lock();
+			indev = dev_get_by_index_rcu(dev_net(priv->ports[ingress_port].dp->user),
+						     match.key->ingress_ifindex);
+			if (indev)
+				in_port = otto_dsa_port_from_netdev(indev, priv);
+			rcu_read_unlock();
+
+			if (!indev)
+				return -EINVAL;
+			if (in_port < 0)
+				return -EOPNOTSUPP;
+			if (in_port != ingress_port)
+				flow->unmatched = true;
+		}
 	}
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC)) {
@@ -418,6 +451,9 @@ static int otto_tc_meter_get(struct otto_dsa_priv *priv, const struct flow_actio
 	if (err)
 		return err;
 
+	if (flow->unmatched)
+		return 0;
+
 	/* filters that share a police action share its meter */
 	for (meter = 0; meter < OTTO_METERS; meter++) {
 		struct otto_meter *m = &priv->meters[meter];
@@ -513,7 +549,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	if (err)
 		return err;
 
-	err = otto_tc_parse_flow_rule(priv, rule, flow);
+	err = otto_tc_parse_flow_rule(priv, rule, flow, ingress_port);
 	if (err)
 		return err;
 
@@ -615,6 +651,8 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 				break;
 			}
 
+			if (flow->unmatched)
+				break;
 			/* A copy through the forwarding action would take over the
 			 * forwarding decision of the L3 rules in later blocks.
 			 */
@@ -1049,14 +1087,16 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 	struct rtl83xx_flow *flow = ptr;
 	struct otto_dsa_priv *priv = arg;
 
-	list_del(&flow->list);
-	otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
-	otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
-	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
-	if (flow->rule.mir_sel)
-		otto_mirror_group_put(priv, flow->rule.mir_data);
-	if (flow->rule.meter_sel)
-		otto_tc_meter_put(priv, flow);
+	if (!flow->unmatched) {
+		list_del(&flow->list);
+		otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
+		otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
+		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+		if (flow->rule.mir_sel)
+			otto_mirror_group_put(priv, flow->rule.mir_data);
+		if (flow->rule.meter_sel)
+			otto_tc_meter_put(priv, flow);
+	}
 
 	/* Readers may still hold an RCU-protected reference after the
 	 * object has been removed from the hash table.
@@ -1477,6 +1517,11 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	if (err)
 		goto out_remove;
 
+	if (flow->unmatched) {
+		mutex_unlock(&priv->tc_flow_lock);
+		return 0;
+	}
+
 	/* The driver finds the rules of a port by spn. In a LAG it is the same for all members */
 	flow->rule.key.spn = ingress_port;
 	if (priv->pie->spm_tells_lag_members) {
@@ -1566,17 +1611,19 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	if (err)
 		goto out_unlock;
 
-	list_del(&flow->list);
-	otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
-	otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
-	priv->ports[flow->rule.key.spn].pie_rules--;
-	if (flow->may_match_bcast)
-		priv->ports[flow->rule.key.spn].pie_bcast--;
-	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
-	if (flow->rule.mir_sel)
-		otto_mirror_group_put(priv, flow->rule.mir_data);
-	if (flow->rule.meter_sel)
-		otto_tc_meter_put(priv, flow);
+	if (!flow->unmatched) {
+		list_del(&flow->list);
+		otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
+		otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
+		priv->ports[flow->rule.key.spn].pie_rules--;
+		if (flow->may_match_bcast)
+			priv->ports[flow->rule.key.spn].pie_bcast--;
+		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+		if (flow->rule.mir_sel)
+			otto_mirror_group_put(priv, flow->rule.mir_data);
+		if (flow->rule.meter_sel)
+			otto_tc_meter_put(priv, flow);
+	}
 
 	kfree_rcu(flow, rcu_head);
 
