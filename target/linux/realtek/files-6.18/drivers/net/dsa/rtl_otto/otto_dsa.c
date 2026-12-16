@@ -343,15 +343,42 @@ static void otto_dsa_update_port_member(struct otto_dsa_priv *priv, int port,
  * an authenticator can inspect them and add an FDB entry. With MAB, the bridge adds
  * a locked entry for such an address itself. Drop frames whose source address was
  * learned on another port: the bridge drops them as well, without moving the entry.
+ * The switch does not know a locked entry, so with MAB in the bridge the learning
+ * ports trap the first frame of an address that is new to them or moves to them.
+ * It shows the bridge that the address has moved there.
  */
-static void otto_dsa_port_sync_sa_action(struct otto_dsa_priv *priv, int port)
+static void otto_dsa_port_sync_sa_action(struct otto_dsa_priv *priv, int port, bool mab)
 {
-	bool locked = priv->ports[port].cached_flags & BR_PORT_LOCKED;
+	unsigned long flags = priv->ports[port].cached_flags;
+	enum otto_l2_action new_sa = OTTO_L2_ACTION_FORWARD;
+	enum otto_l2_action move = OTTO_L2_ACTION_FORWARD;
 
-	otto_l2_port_action_set(priv, priv->r->l2_port_new_sa_fwd, port,
-				locked ? OTTO_L2_ACTION_TRAP2CPU : OTTO_L2_ACTION_FORWARD);
-	otto_l2_port_action_set(priv, priv->r->l2_port_mv_act, port,
-				locked ? OTTO_L2_ACTION_DROP : OTTO_L2_ACTION_FORWARD);
+	if (flags & BR_PORT_LOCKED) {
+		new_sa = OTTO_L2_ACTION_TRAP2CPU;
+		move = OTTO_L2_ACTION_DROP;
+	} else if (mab && (flags & BR_LEARNING)) {
+		new_sa = OTTO_L2_ACTION_TRAP2CPU;
+		move = OTTO_L2_ACTION_TRAP2CPU;
+	}
+
+	otto_l2_port_action_set(priv, priv->r->l2_port_new_sa_fwd, port, new_sa);
+	otto_l2_port_action_set(priv, priv->r->l2_port_mv_act, port, move);
+}
+
+/* Each port of the bridge once, with the MAB state of the whole bridge */
+static void otto_dsa_bridge_sync_sa_action(struct otto_dsa_priv *priv, const struct net_device *br)
+{
+	struct dsa_port *dp;
+	bool mab = false;
+
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		if (dsa_port_offloads_bridge_dev(dp, br) &&
+		    priv->ports[dp->index].cached_flags & BR_PORT_MAB)
+			mab = true;
+
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		if (dsa_port_offloads_bridge_dev(dp, br))
+			otto_dsa_port_sync_sa_action(priv, dp->index, mab);
 }
 
 static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa_bridge bridge,
@@ -438,6 +465,9 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	otto_vlan_bridge_vid_put(priv, bridge.num);
 	mutex_unlock(&priv->reg_mutex);
 	otto_l3_bridge_changed(priv);
+
+	/* The port may have been the last one with MAB */
+	otto_dsa_bridge_sync_sa_action(priv, bridge.dev);
 	otto_fdb_vlan_macs_changed(priv);
 }
 
@@ -557,10 +587,16 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	if (priv->r->l2_enable_flood)
 		priv->r->l2_enable_flood(priv, port, !!(cached_flags & BR_FLOOD));
 
-	if (flags.mask & BR_PORT_LOCKED) {
-		otto_dsa_port_sync_sa_action(priv, port);
-		otto_dsa_sync_own_sa_trap(priv);
+	if (flags.mask & (BR_PORT_LOCKED | BR_PORT_MAB | BR_LEARNING)) {
+		const struct net_device *br = dsa_port_bridge_dev_get(dp);
+
+		if (br)
+			otto_dsa_bridge_sync_sa_action(priv, br);
+		else
+			otto_dsa_port_sync_sa_action(priv, port, false);
 	}
+	if (flags.mask & BR_PORT_LOCKED)
+		otto_dsa_sync_own_sa_trap(priv);
 
 	priv->r->l2_enable_learning(priv, port, !!(cached_flags & BR_LEARNING));
 
