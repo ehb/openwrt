@@ -49,6 +49,7 @@ struct otto_pie_tc_status {
 
 /* What the rows are for that tc does not get */
 enum otto_pie_region {
+	OTTO_PIE_COPY,		/* copies for the CPU, for rteth the row tells them from traps */
 	OTTO_PIE_GATE_SHUT,	/* tag gate: all to the CPU while one of its rules is missing */
 	OTTO_PIE_GATE,		/* VLANs that Linux routes go on to the routes */
 	OTTO_PIE_GATE_TRAP,	/* and the others to the CPU */
