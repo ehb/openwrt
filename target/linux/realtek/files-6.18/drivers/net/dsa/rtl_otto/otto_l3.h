@@ -23,7 +23,7 @@ struct socket;
 #define SWITCH_MAC_FREE 0xfffffffffffeULL
 #define MAX_HOST_ROUTES		1536
 #define MAX_ROUTES		512
-#define OTTO_L3_GATE_RULES	256	/* the most PIE entries a family keeps for the tag gate */
+#define OTTO_L3_GATE_RULES	128	/* the most PIE entries a family keeps for the tag gate */
 
 #define HASH_PICK(val, lsb, len) ((val & (((1 << len) - 1) << lsb)) >> lsb)
 

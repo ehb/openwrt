@@ -186,6 +186,8 @@ static void rteth_93xx_update_counter(struct rteth_ctrl *ctrl, int ring, int rel
 
 static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag *t)
 {
+	unsigned int row;
+
 	/* cpu_tag[0] is reserved. Fields are off-by-one */
 	t->reason = frag->cpu_tag[4] & 0xf;
 	t->queue = (frag->cpu_tag[1] & 0xe0) >> 5;
@@ -193,14 +195,17 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->crc_error = t->reason == 13;
 
 	pr_debug("Reason: %d\n", t->reason);
-	/* A tc trap rule sets ACL_HIT. A frame trapped for its unknown source
-	 * address, as on a locked port, sets NEW_SA and has no reason. One
-	 * trapped because its source address moved from another port sets
-	 * L2_PMV.
+	/* A tc trap rule sets ACL_HIT, with its PIE row in ACL_IDX. So do the
+	 * rules that only copy. A frame trapped for its unknown source address,
+	 * as on a locked port, sets NEW_SA and has no reason. One trapped
+	 * because its source address moved from another port sets L2_PMV.
 	 */
+	row = frag->cpu_tag[2] & GENMASK(10, 0);
 	if (t->reason == 2 || /* NIC_RX_REASON_RMA */
 	    t->reason == 6 || /* NIC_RX_REASON_SPECIAL_TRAP */
-	    frag->cpu_tag[2] & BIT(11) ||
+	    (frag->cpu_tag[2] & BIT(11) &&
+	     (row < RTL838X_PIE_COPY_FIRST ||
+	      row >= RTL838X_PIE_COPY_FIRST + OTTO_PIE_COPY_RULES)) ||
 	    (!t->reason && frag->cpu_tag[4] & (BIT(7) | BIT(6))))
 		t->l2_offloaded = 0;
 	else

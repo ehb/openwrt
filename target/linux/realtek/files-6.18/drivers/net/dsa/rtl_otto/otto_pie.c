@@ -205,11 +205,30 @@ static int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families, u32 
 	return err;
 }
 
+/* A rule that gives the CPU a copy of what the switch forwards. It has a place
+ * of its own because rteth tells such a frame from a trapped one by the row.
+ */
+int otto_pie_copy_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr)
+{
+	int idx = priv->pie->copy_first + i;
+
+	if (i < 0 || i >= priv->pie->copy_rules)
+		return -EINVAL;
+
+	if (!pr->valid) {
+		guard(mutex)(&priv->pie_mutex);
+		return priv->pie->rule_write(priv, idx, pr);
+	}
+
+	return priv->pie->rule_install(priv, pr, idx);
+}
+
 /* RTL838X */
 
-/* Ingress tc uses 0..3, the tag gate 4..5 and the temporary traps 6..7. */
-#define RTL838X_GATE_FIRST	4
-#define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 2)
+/* Ingress tc uses 0..3, the copies for the CPU 4, the tag gate 5 and the temporary traps 6..7. */
+#define RTL838X_COPY_FIRST	4
+#define RTL838X_GATE_FIRST	(RTL838X_COPY_FIRST + 1)
+#define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 1)
 #define RTL838X_PREFIX_FIRST	(RTL838X_HOLD_FIRST + 2)
 
 /* see_dal_maple_acl_log2PhyTmplteField and src/app/diag_v2/src/diag_acl.c */
@@ -1206,15 +1225,20 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 		return err;
 	}
 
-	/* Keep the gate, temporary traps and routes out of the tc allocator. */
-	bitmap_set(priv->pie_use_bm, RTL838X_GATE_FIRST * PIE_BLOCK_SIZE,
-		   (priv->pie->n_blocks - RTL838X_GATE_FIRST) * PIE_BLOCK_SIZE);
+	/* The copies for the CPU have a logical block of their own behind tc: a tc rule that
+	 * drops or redirects a frame wins, one that lets it go on does not keep it from the CPU.
+	 */
+	BUILD_BUG_ON(RTL838X_COPY_FIRST * PIE_BLOCK_SIZE != RTL838X_PIE_COPY_FIRST);
+
+	/* Keep them, the gate, temporary traps and routes out of the tc allocator. */
+	bitmap_set(priv->pie_use_bm, RTL838X_COPY_FIRST * PIE_BLOCK_SIZE,
+		   (priv->pie->n_blocks - RTL838X_COPY_FIRST) * PIE_BLOCK_SIZE);
 
 	for (int i = 0; i < priv->pie->n_blocks; i++) {
 		if (i >= RTL838X_HOLD_FIRST)
 			template_selectors = PIE_USER_TEMPLATE | (PIE_USER_TEMPLATE << 3) |
 					     (PIE_USER_TEMPLATE << 6);
-		else if (i >= RTL838X_GATE_FIRST)
+		else if (i >= RTL838X_COPY_FIRST)
 			template_selectors = 0;
 		else if (i & 1)
 			template_selectors = (3 << 3) | (4 << 6);
@@ -1227,20 +1251,22 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 	}
 
 	/* A set bit joins a block with the next one to a logical block: the four of tc, so that
-	 * its rules find every template twice, and the others in pairs.
+	 * its rules find every template twice, and those of the traps and routes in pairs.
 	 */
-	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101010111);
+	return regmap_write(priv->map, RTL838X_ACL_BLK_GROUP_CTRL, 0b10101000111);
 }
 
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
 	.spm_tells_lag_members = true,
-	.gate_rules = 2 * PIE_BLOCK_SIZE,	/* a logical block */
+	.copy_first = RTL838X_PIE_COPY_FIRST,
+	.copy_rules = OTTO_PIE_COPY_RULES,
+	.gate_rules = PIE_BLOCK_SIZE,
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
-	.group_blocks = RTL838X_GATE_FIRST,
+	.group_blocks = RTL838X_COPY_FIRST,
 	.n_blocks = 12,
-	.tc_blocks = RTL838X_GATE_FIRST,
+	.tc_blocks = RTL838X_COPY_FIRST,
 
 	.init = otto_pie_838x_init,
 	.rule_install = otto_pie_838x_rule_install,

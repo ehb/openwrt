@@ -688,10 +688,71 @@ static bool otto_fdb_on_port(struct otto_dsa_priv *priv, const struct net_device
 	return false;
 }
 
+/* The frames to @addr from the ports of @br go where the switch sends them,
+ * and to the CPU as well
+ */
+static int otto_fdb_copy_write(struct otto_dsa_priv *priv, int i, const u8 *addr, u64 ports)
+{
+	struct pie_rule pr = {};
+
+	if (addr) {
+		pr.valid = true;
+		ether_addr_copy(pr.dmac, addr);
+		eth_broadcast_addr(pr.dmac_m);
+		/* An SPM of 0 under the mask: the ingress port is none of the others */
+		pr.spm_m = GENMASK_ULL(priv->r->cpu_port, 0) & ~ports;
+		pr.fwd_sel = true;
+		pr.fwd_act = PIE_ACT_COPY_TO_PORT;
+		pr.fwd_data = priv->r->cpu_port;
+	}
+
+	return otto_pie_copy_rule_write(priv, i, &pr);
+}
+
+static int otto_fdb_copy_keep(struct otto_dsa_priv *priv, const struct net_device *br,
+			      const u8 *addr)
+{
+	struct otto_fdb_copy *c, *new = NULL;
+	struct dsa_port *dp;
+	u64 ports = 0;
+	int err;
+
+	if (!priv->pie || !priv->pie->copy_rules)
+		return 0;
+
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		if (dsa_port_bridge_dev_get(dp) == br)
+			ports |= BIT_ULL(dp->index);
+
+	for (c = priv->fdb_copies; c < priv->fdb_copies + priv->pie->copy_rules; c++) {
+		if (!c->br)
+			new = new ?: c;
+		else if (c->br == br && ether_addr_equal(c->addr, addr))
+			break;
+	}
+	if (c == priv->fdb_copies + priv->pie->copy_rules)
+		c = new;
+	if (!c) {
+		dev_warn_ratelimited(priv->dev, "%s: no rule left to copy %pM\n", br->name, addr);
+		return -ENOSPC;
+	}
+
+	c->seen = true;
+	if (c->br && c->ports == ports)
+		return 0;
+
+	err = otto_fdb_copy_write(priv, c - priv->fdb_copies, addr, ports);
+	c->br = err ? NULL : br;
+	c->ports = ports;
+	ether_addr_copy(c->addr, addr);
+
+	return err;
+}
+
 /* Keep a separate claim so removing a VLAN upper cannot delete a bridge
- * entry for the same key. An explicit bridge destination takes precedence,
- * and so does a port that uses the address: the entry would take the frames
- * away from it.
+ * entry for the same key. An explicit bridge destination takes precedence.
+ * Where a port uses the address as well, the entry would take the frames away
+ * from it: copy them to the CPU instead.
  */
 static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 				  const struct net_device *br, const u8 *addr, u16 vid)
@@ -707,13 +768,13 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 		return 0;
 
 	if (otto_fdb_on_port(priv, br, addr, vid))
-		return 0;
+		return otto_fdb_copy_keep(priv, br, addr);
 
 	priv->vlan->tables_read(vid, &info);
 	if (otto_vlan_has_other_bridge(priv->ds, info.member_ports, br)) {
 		dev_dbg_ratelimited(priv->dev, "%s: skip VLAN %u MAC %pM due to bridge overlap\n",
 				    br->name, vid, addr);
-		return 0;
+		return otto_fdb_copy_keep(priv, br, addr);
 	}
 
 	idx = otto_l2_find_slot(priv, seed, &e);
@@ -771,8 +832,15 @@ static int otto_fdb_uc_list_keep(struct otto_dsa_priv *priv, const struct net_de
 
 static void otto_fdb_vlan_macs_prune(struct otto_dsa_priv *priv)
 {
+	struct otto_fdb_copy *c = priv->fdb_copies;
 	struct otto_l2_hold *h;
 	unsigned long idx;
+
+	for (int i = 0; i < ARRAY_SIZE(priv->fdb_copies); i++, c++) {
+		if (c->br && !c->seen && !otto_fdb_copy_write(priv, i, NULL, 0))
+			c->br = NULL;
+		c->seen = false;
+	}
 
 	xa_for_each(&priv->l2_holds, idx, h) {
 		if (h->vlan_mac_vid && !h->seen) {

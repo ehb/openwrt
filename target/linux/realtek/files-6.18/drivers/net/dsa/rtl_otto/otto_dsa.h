@@ -495,6 +495,12 @@ struct otto_dsa_priv {
 
 	struct notifier_block vlan_mac_nb;
 	struct notifier_block vlan_mac_fdb_nb;
+	struct otto_fdb_copy {
+		const struct net_device *br;	/* only compared, NULL if free */
+		u8 addr[ETH_ALEN];
+		u64 ports;
+		bool seen;
+	} fdb_copies[OTTO_PIE_COPY_RULES];
 	struct delayed_work vlan_mac_work;
 	u8 vlan_mac_retry_shift;
 

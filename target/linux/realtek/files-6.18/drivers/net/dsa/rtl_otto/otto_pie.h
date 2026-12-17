@@ -42,6 +42,8 @@ struct otto_pie_cfg {
 	int l3_first;	/* first of the entries kept for L3 routes */
 	int hold_rules;	/* temporary per-family traps before the routes */
 	int gate_rules;	/* tag gate before the traps and routes */
+	int copy_first;	/* first of the entries for copies to the CPU */
+	int copy_rules;	/* how many, 0 without */
 	int (*rule_read)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 	int (*rule_write)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
 };
@@ -57,6 +59,7 @@ int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_r
 int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx);
+int otto_pie_copy_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
 
 void otto_pie_839x_rule_dump(struct pie_rule *pr);
 void otto_pie_930x_rule_dump_raw(u32 r[]);
