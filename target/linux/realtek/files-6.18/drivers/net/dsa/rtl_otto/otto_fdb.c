@@ -715,6 +715,33 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 	return 0;
 }
 
+/* Keep the addresses @dev receives besides its own, such as those of the
+ * macvlans on it. Writing an entry may sleep, the lock of the list does not
+ * allow that.
+ */
+static int otto_fdb_uc_list_keep(struct otto_dsa_priv *priv, const struct net_device *br,
+				 struct net_device *dev, u16 vid)
+{
+	struct netdev_hw_addr *ha;
+	u8 (*addrs)[ETH_ALEN];
+	int err = 0, n = 0;
+
+	netif_addr_lock_bh(dev);
+	addrs = kmalloc_array(netdev_uc_count(dev), sizeof(*addrs), GFP_ATOMIC);
+	if (addrs)
+		netdev_for_each_uc_addr(ha, dev)
+			ether_addr_copy(addrs[n++], ha->addr);
+	netif_addr_unlock_bh(dev);
+	if (!addrs)
+		return -ENOMEM;
+
+	while (n--)
+		err = otto_fdb_vlan_mac_keep(priv, br, addrs[n], vid) ?: err;
+	kfree(addrs);
+
+	return err;
+}
+
 static void otto_fdb_vlan_macs_prune(struct otto_dsa_priv *priv)
 {
 	struct otto_l2_hold *h;
@@ -776,7 +803,10 @@ static bool otto_fdb_bridge_has_foreign_port(struct dsa_switch *ds, struct net_d
 	return false;
 }
 
-/* The uppers of a bridge with VLAN filtering receive in the VLAN of their own */
+/* The uppers of a bridge with VLAN filtering receive in the VLAN of their own.
+ * The list of the bridge has the addresses for its PVID, and those of all
+ * uppers as well.
+ */
 static int otto_fdb_bridge_macs_keep(struct otto_dsa_priv *priv, struct net_device *br)
 {
 	struct net_device *upper;
@@ -798,7 +828,11 @@ static int otto_fdb_bridge_macs_keep(struct otto_dsa_priv *priv, struct net_devi
 
 		if (!ether_addr_equal(upper->dev_addr, br->dev_addr))
 			err = otto_fdb_vlan_mac_keep(priv, br, upper->dev_addr, vid) ?: err;
+		err = otto_fdb_uc_list_keep(priv, br, upper, vid) ?: err;
 	}
+
+	if (!br_vlan_get_pvid(br, &vid) && otto_fdb_bridge_has_vid(priv->ds, br, vid))
+		err = otto_fdb_uc_list_keep(priv, br, br, vid) ?: err;
 
 	return err;
 }
@@ -810,6 +844,8 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 	struct net_device *br;
 	struct dsa_port *dp;
 	int err = 0;
+	bool first;
+	u16 vid;
 
 	rtnl_lock();
 	mutex_lock(&priv->reg_mutex);
@@ -822,8 +858,23 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 				br && otto_fdb_bridge_has_foreign_port(priv->ds, br);
 		otto_l2_port_sync_uc_lm(priv, dp->index);
 
-		if (br && br_vlan_enabled(br) && otto_fdb_first_bridge_port(priv->ds, dp, br))
-			err = otto_fdb_bridge_macs_keep(priv, br) ?: err;
+		if (!br)
+			continue;
+
+		first = otto_fdb_first_bridge_port(priv->ds, dp, br);
+		if (br_vlan_enabled(br)) {
+			if (first)
+				err = otto_fdb_bridge_macs_keep(priv, br) ?: err;
+			continue;
+		}
+
+		/* All frames are looked up in the VID of the bridge, also those
+		 * for the VLAN uppers of the port
+		 */
+		vid = priv->bridge_vid[dsa_port_bridge_num_get(dp)];
+		err = otto_fdb_uc_list_keep(priv, br, dp->user, vid) ?: err;
+		if (first)
+			err = otto_fdb_uc_list_keep(priv, br, br, vid) ?: err;
 	}
 	otto_fdb_vlan_macs_prune(priv);
 
@@ -851,11 +902,10 @@ void otto_fdb_vlan_macs_changed(struct otto_dsa_priv *priv)
 static int otto_fdb_vlan_mac_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct otto_dsa_priv *priv = container_of(nb, struct otto_dsa_priv, vlan_mac_nb);
-	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 
-	if (event == NETDEV_CHANGEUPPER ||
-	    ((is_vlan_dev(dev) || netif_is_bridge_master(dev)) &&
-	     (event == NETDEV_UP || event == NETDEV_DOWN || event == NETDEV_CHANGEADDR)))
+	/* Any kind of device can sit on a bridge and have an address of its own */
+	if (event == NETDEV_CHANGEUPPER || event == NETDEV_UP || event == NETDEV_DOWN ||
+	    event == NETDEV_CHANGEADDR)
 		otto_fdb_vlan_macs_changed(priv);
 
 	return NOTIFY_DONE;

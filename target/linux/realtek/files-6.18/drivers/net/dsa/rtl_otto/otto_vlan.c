@@ -248,6 +248,8 @@ void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num)
 	if (--priv->bridge_vid_ports[num])
 		return;
 
+	/* Another bridge may reuse this VID before the next scan. */
+	otto_fdb_vlan_macs_drop(priv, priv->bridge_vid[num]);
 	clear_bit(priv->bridge_vid[num] - OTTO_VLAN_RSV_START, &priv->bridge_vids_used);
 	priv->bridge_vid[num] = 0;
 }
