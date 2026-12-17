@@ -690,8 +690,10 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 	}
 
 	idx = otto_l2_find_slot(priv, seed, &e);
-	if (idx < 0)
+	if (idx < 0) {
+		dev_warn_ratelimited(priv->dev, "VLAN %u MAC %pM: %d\n", vid, addr, idx);
 		return idx;
+	}
 
 	/* Leave independently owned static entries to their owner. */
 	if (e.valid && e.is_static &&
@@ -742,10 +744,15 @@ static bool otto_fdb_first_bridge_port(struct dsa_switch *ds,
 	return false;
 }
 
+/* Both the bridge itself and a port of the switch are in the VLAN */
 static bool otto_fdb_bridge_has_vid(struct dsa_switch *ds, struct net_device *br, u16 vid)
 {
 	struct bridge_vlan_info info;
 	struct dsa_port *dp;
+
+	if (!vid || br_vlan_get_info(br, vid, &info) ||
+	    !(info.flags & BRIDGE_VLAN_INFO_BRENTRY))
+		return false;
 
 	dsa_switch_for_each_user_port(dp, ds) {
 		if (dsa_port_bridge_dev_get(dp) == br &&
@@ -769,17 +776,40 @@ static bool otto_fdb_bridge_has_foreign_port(struct dsa_switch *ds, struct net_d
 	return false;
 }
 
+/* The uppers of a bridge with VLAN filtering receive in the VLAN of their own */
+static int otto_fdb_bridge_macs_keep(struct otto_dsa_priv *priv, struct net_device *br)
+{
+	struct net_device *upper;
+	struct list_head *iter;
+	u16 proto, vid;
+	int err = 0;
+
+	if (br_vlan_get_proto(br, &proto))
+		return 0;
+
+	netdev_for_each_upper_dev_rcu(br, upper, iter) {
+		if (!is_vlan_dev(upper) || !(upper->flags & IFF_UP) ||
+		    vlan_dev_vlan_proto(upper) != htons(proto))
+			continue;
+
+		vid = vlan_dev_vlan_id(upper);
+		if (!otto_fdb_bridge_has_vid(priv->ds, br, vid))
+			continue;
+
+		if (!ether_addr_equal(upper->dev_addr, br->dev_addr))
+			err = otto_fdb_vlan_mac_keep(priv, br, upper->dev_addr, vid) ?: err;
+	}
+
+	return err;
+}
+
 static void otto_fdb_vlan_macs_work(struct work_struct *work)
 {
 	struct otto_dsa_priv *priv = container_of(to_delayed_work(work),
 						  struct otto_dsa_priv, vlan_mac_work);
-	struct bridge_vlan_info info;
-	struct net_device *br, *upper;
+	struct net_device *br;
 	struct dsa_port *dp;
-	struct list_head *iter;
-	u16 proto, vid;
-	bool retry = false;
-	int err;
+	int err = 0;
 
 	rtnl_lock();
 	mutex_lock(&priv->reg_mutex);
@@ -792,35 +822,13 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 				br && otto_fdb_bridge_has_foreign_port(priv->ds, br);
 		otto_l2_port_sync_uc_lm(priv, dp->index);
 
-		if (!br || !br_vlan_enabled(br) ||
-		    !otto_fdb_first_bridge_port(priv->ds, dp, br) ||
-		    br_vlan_get_proto(br, &proto))
-			continue;
-
-		netdev_for_each_upper_dev_rcu(br, upper, iter) {
-			if (!is_vlan_dev(upper) || !(upper->flags & IFF_UP) ||
-			    vlan_dev_vlan_proto(upper) != htons(proto) ||
-			    ether_addr_equal(upper->dev_addr, br->dev_addr))
-				continue;
-
-			vid = vlan_dev_vlan_id(upper);
-			if (!vid || br_vlan_get_info(br, vid, &info) ||
-			    !(info.flags & BRIDGE_VLAN_INFO_BRENTRY) ||
-			    !otto_fdb_bridge_has_vid(priv->ds, br, vid))
-				continue;
-
-			err = otto_fdb_vlan_mac_keep(priv, br, upper->dev_addr, vid);
-			if (err) {
-				dev_warn_ratelimited(priv->dev, "VLAN %u MAC %pM: %d\n",
-						     vid, upper->dev_addr, err);
-				retry = true;
-			}
-		}
+		if (br && br_vlan_enabled(br) && otto_fdb_first_bridge_port(priv->ds, dp, br))
+			err = otto_fdb_bridge_macs_keep(priv, br) ?: err;
 	}
 	otto_fdb_vlan_macs_prune(priv);
 
 	/* Queue once per scan. Never postpone an immediate topology event. */
-	if (retry) {
+	if (err) {
 		unsigned long delay = HZ << priv->vlan_mac_retry_shift;
 
 		queue_delayed_work(system_long_wq, &priv->vlan_mac_work, delay);
