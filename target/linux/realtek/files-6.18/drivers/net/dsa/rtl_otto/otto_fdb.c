@@ -9,6 +9,7 @@
 #include <linux/hashtable.h>
 #include <linux/if_bridge.h>
 #include <linux/if_vlan.h>
+#include <linux/rculist.h>
 #include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -703,8 +704,23 @@ void otto_fdb_vlan_macs_drop(struct otto_dsa_priv *priv, u16 vid)
 	}
 }
 
+/* The bridge has seen @addr on a port of the switch. Two routers that share a
+ * virtual MAC address both have a device with it, also the one that is backup.
+ */
+static bool otto_fdb_on_port(struct otto_dsa_priv *priv, const struct net_device *br,
+			     const u8 *addr, u16 vid)
+{
+	const struct net_device *dev;
+
+	dev = br_fdb_find_port(br, addr, br_vlan_enabled(br) ? vid : 0);
+
+	return dev && dsa_tree_offloads_bridge_port(priv->ds->dst, dev);
+}
+
 /* Keep a separate claim so removing a VLAN upper cannot delete a bridge
- * entry for the same key. An explicit bridge destination takes precedence.
+ * entry for the same key. An explicit bridge destination takes precedence,
+ * and so does a port that uses the address: the entry would take the frames
+ * away from it.
  */
 static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 				  const struct net_device *br, const u8 *addr, u16 vid)
@@ -717,6 +733,9 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 	int idx;
 
 	if (h && h->seen)
+		return 0;
+
+	if (otto_fdb_on_port(priv, br, addr, vid))
 		return 0;
 
 	priv->vlan->tables_read(vid, &info);
@@ -1038,31 +1057,72 @@ static int otto_fdb_vlan_obj_event(struct notifier_block *nb, unsigned long even
 	return NOTIFY_DONE;
 }
 
+/* The bridge saw an address on a port for the first time, or no longer. Only
+ * those that a device on top of it has as well are of interest: there may be
+ * many others, and the scan takes the RTNL.
+ */
+static int otto_fdb_learn_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct otto_dsa_priv *priv = container_of(nb, struct otto_dsa_priv, vlan_mac_fdb_nb);
+	struct switchdev_notifier_fdb_info *info = ptr;
+	struct net_device *br;
+	struct dsa_port *dp;
+	bool ours;
+
+	if (event != SWITCHDEV_FDB_ADD_TO_DEVICE && event != SWITCHDEV_FDB_DEL_TO_DEVICE)
+		return NOTIFY_DONE;
+
+	br = netdev_master_upper_dev_get_rcu(switchdev_notifier_info_to_dev(&info->info));
+	if (!br || !netif_is_bridge_master(br))
+		return NOTIFY_DONE;
+
+	ours = otto_fdb_uc_list_has(br, info->addr);
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		if (!ours && netdev_master_upper_dev_get_rcu(dp->user) == br)
+			ours = otto_fdb_uc_list_has(dp->user, info->addr);
+
+	if (ours)
+		otto_fdb_vlan_macs_changed(priv);
+
+	return NOTIFY_DONE;
+}
+
 int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv)
 {
 	int err;
 
-	priv->vlan_mac_nb.notifier_call = otto_fdb_vlan_mac_event;
-	err = register_netdevice_notifier(&priv->vlan_mac_nb);
+	priv->vlan_mac_fdb_nb.notifier_call = otto_fdb_learn_event;
+	err = register_switchdev_notifier(&priv->vlan_mac_fdb_nb);
 	if (err)
 		return err;
 
+	priv->vlan_mac_nb.notifier_call = otto_fdb_vlan_mac_event;
+	err = register_netdevice_notifier(&priv->vlan_mac_nb);
+	if (err)
+		goto err_fdb_nb;
+
 	priv->vlan_obj_nb.notifier_call = otto_fdb_vlan_obj_event;
 	err = register_switchdev_blocking_notifier(&priv->vlan_obj_nb);
-	if (err) {
-		unregister_netdevice_notifier(&priv->vlan_mac_nb);
-		return err;
-	}
+	if (err)
+		goto err_mac_nb;
 
 	enable_delayed_work(&priv->vlan_mac_work);
 	otto_fdb_vlan_macs_changed(priv);
 	return 0;
+
+err_mac_nb:
+	unregister_netdevice_notifier(&priv->vlan_mac_nb);
+err_fdb_nb:
+	unregister_switchdev_notifier(&priv->vlan_mac_fdb_nb);
+
+	return err;
 }
 
 void otto_fdb_vlan_macs_stop(struct otto_dsa_priv *priv)
 {
 	unregister_switchdev_blocking_notifier(&priv->vlan_obj_nb);
 	unregister_netdevice_notifier(&priv->vlan_mac_nb);
+	unregister_switchdev_notifier(&priv->vlan_mac_fdb_nb);
 	disable_delayed_work_sync(&priv->vlan_mac_work);
 	guard(mutex)(&priv->reg_mutex);
 	otto_fdb_vlan_macs_prune(priv);
