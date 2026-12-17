@@ -494,6 +494,7 @@ struct otto_dsa_priv {
 	struct mutex counters_lock;
 
 	struct notifier_block vlan_mac_nb;
+	struct notifier_block vlan_mac_fdb_nb;
 	struct delayed_work vlan_mac_work;
 	u8 vlan_mac_retry_shift;
 
