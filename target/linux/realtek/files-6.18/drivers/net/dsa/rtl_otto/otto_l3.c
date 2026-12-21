@@ -105,6 +105,7 @@
 
 #include "otto_fdb.h"
 #include "otto_l3.h"
+#include "otto_l3flow.h"
 #include "otto_l3pie.h"
 #include "otto_l3tbl.h"
 #include "otto_pie.h"
@@ -2895,9 +2896,14 @@ static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
 static void otto_l3_fwd_work_do(struct work_struct *work)
 {
 	struct otto_l3_ctrl *ctrl = container_of(work, struct otto_l3_ctrl, fwd_work);
+	bool changed;
 	bool vrf_ingress;
 
-	otto_netlink_drain(&ctrl->netconf);
+	changed = otto_netlink_drain(&ctrl->netconf);
+
+	/* Outside resource_lock: the flow controller takes it inside its own */
+	if (changed)
+		otto_l3flow_flush_sysctl(ctrl->priv);
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);

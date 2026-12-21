@@ -16,13 +16,14 @@
 
 /* Only that something changed matters, not what. The work calls this before it
  * looks, so a change after the look queues it again; the receive also clears the
- * congestion that an overflow left behind.
+ * congestion that an overflow left behind. Returns whether there was a message.
  */
-void otto_netlink_drain(struct otto_netlink *nl)
+bool otto_netlink_drain(struct otto_netlink *nl)
 {
 	char buf[NLMSG_HDRLEN];
 	struct msghdr msg;
 	struct kvec vec;
+	bool any = false;
 	int err, i;
 
 	for (i = 0; i < OTTO_NETLINK_BUDGET; i++) {
@@ -33,10 +34,13 @@ void otto_netlink_drain(struct otto_netlink *nl)
 				     MSG_DONTWAIT | MSG_TRUNC);
 		if (err < 0 && err != -ENOBUFS)
 			break;
+		any = true;
 	}
 	/* Messages left behind would keep a congested socket refusing new ones */
 	if (i == OTTO_NETLINK_BUDGET)
 		queue_work(nl->wq, nl->work);
+
+	return any;
 }
 
 static void otto_netlink_data_ready(struct sock *sk)

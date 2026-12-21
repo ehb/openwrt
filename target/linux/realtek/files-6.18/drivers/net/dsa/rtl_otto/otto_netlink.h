@@ -17,7 +17,7 @@ struct otto_netlink {
 
 int otto_netlink_open(struct otto_netlink *nl, struct workqueue_struct *wq,
 		      struct work_struct *work, u32 groups);
-void otto_netlink_drain(struct otto_netlink *nl);
+bool otto_netlink_drain(struct otto_netlink *nl);
 void otto_netlink_close(struct otto_netlink *nl);
 
 #endif /* _OTTO_NETLINK_H */
