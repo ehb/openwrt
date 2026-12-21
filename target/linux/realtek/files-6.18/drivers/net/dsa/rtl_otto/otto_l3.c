@@ -218,7 +218,7 @@ static int otto_l3_port_lower_walk(struct net_device *lower, struct netdev_neste
 	return ret;
 }
 
-static int otto_l3_port_dev_lower_find(struct net_device *dev, struct otto_l3_ctrl *ctrl)
+int otto_l3_port_dev_lower_find(struct net_device *dev, struct otto_l3_ctrl *ctrl)
 {
 	struct otto_l3_walk_data data;
 	struct netdev_nested_priv _priv;
@@ -244,8 +244,8 @@ static int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ct
 /* Note the device the gateway of @r is reached on. The port that stands for a
  * LAG changes with its members: otto_fdb_nexthop_add() looks for it.
  */
-static void otto_l3_route_dev_set(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
-				  struct net_device *dev)
+void otto_l3_route_dev_set(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+			   struct net_device *dev)
 {
 	const struct net_device *lower = is_vlan_dev(dev) ? vlan_dev_real_dev(dev) : dev;
 
@@ -1019,7 +1019,7 @@ static u32 otto_l3_gw_hash(bool ipv6, int ifindex, const struct in6_addr *gw)
 }
 
 /* Have the updates of its gateway find @r, whose gateway and device are known by now */
-static void otto_l3_route_hash_gw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+void otto_l3_route_hash_gw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
 	hash_del(&r->gw_node);
 	hash_add(ctrl->gw_routes, &r->gw_node,
@@ -1273,6 +1273,7 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 		otto_l3_route_flags_report(ctrl, r);
 	}
 	otto_l3_offers_add(ctrl, &offers);
+	otto_l3synth_request(ctrl);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -1308,7 +1309,7 @@ static struct otto_l3_route *otto_l3_route_find(struct otto_l3_ctrl *ctrl, u32 t
 	struct otto_l3_route *r;
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
-		if (r->tb_id != tb_id || r->attr.type != type ||
+		if (r->synthesized || r->tb_id != tb_id || r->attr.type != type ||
 		    r->prefix_len != prefix_len)
 			continue;
 
@@ -1438,6 +1439,8 @@ static void otto_l3_route_free(struct otto_l3_ctrl *ctrl, struct otto_l3_route *
 		fib_info_put(r->fi);
 	}
 
+	if (r->synthesized)
+		list_del(&r->synth_list);
 	hash_del(&r->gw_node);
 	list_del(&r->list);
 	kfree(r);
@@ -1532,14 +1535,10 @@ static void otto_l3_route_remove(struct otto_l3_ctrl *ctrl, struct otto_l3_route
 	}
 }
 
-void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+/* Give back what a route that is out of the hardware forwarded through, and free it */
+void otto_l3_route_release(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
 	struct otto_dsa_priv *priv = ctrl->priv;
-
-	/* What forwards through the route goes before the next hop it forwards
-	 * to
-	 */
-	otto_l3_route_remove(ctrl, r);
 
 	/* Once the rows are not where the list says, after a failed move, a
 	 * lookup that timed out or a row that could not be read, the row of a
@@ -1562,6 +1561,17 @@ void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	otto_l3_route_free(ctrl, r);
 }
 
+void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
+{
+	otto_l3synth_parent_gone(ctrl, r);
+
+	/* What forwards through the route goes before the next hop it forwards
+	 * to
+	 */
+	otto_l3_route_remove(ctrl, r);
+	otto_l3_route_release(ctrl, r);
+}
+
 struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
 					  const struct in6_addr *gw, int kind)
 {
@@ -1570,6 +1580,9 @@ struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
 	int size = host ? MAX_HOST_ROUTES : MAX_ROUTES;
 	struct otto_l3_route *r;
 	int idx;
+
+	if (host && bitmap_full(use_bm, size))
+		otto_l3synth_make_room(ctrl);
 
 	mutex_lock(ctrl->lock);
 
@@ -1598,6 +1611,7 @@ struct otto_l3_route *otto_l3_route_alloc(struct otto_l3_ctrl *ctrl,
 	r->nh.if_id = -1;
 	r->nh.dmac_id = -1;
 	r->switch_mac_id = -1;
+	r->host_slot = -1;
 	r->gw_port = -1;
 	r->is_host_route = host;
 	INIT_LIST_HEAD(&r->srcs);
@@ -2780,6 +2794,8 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 	if (event == NETDEV_CHANGEADDR)
 		otto_l3_egress_sync_request(ctrl, dev);
 
+	otto_l3synth_request(ctrl);
+
 	return NOTIFY_DONE;
 }
 
@@ -2992,7 +3008,9 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 	case FIB_EVENT_ENTRY_ADD:
 	case FIB_EVENT_ENTRY_REPLACE:
 	case FIB_EVENT_ENTRY_APPEND:
-		err = otto_l3_fib_add_v4(ctrl, &fib_work->fen_info);
+		err = otto_l3synth_prefix_changed(ctrl, &fib_work->fen_info.info);
+		if (!err)
+			err = otto_l3_fib_add_v4(ctrl, &fib_work->fen_info);
 		/* A route the driver will not take is not a failure, and it
 		 * says so with -ENODEV or -EOPNOTSUPP: the destination gets a
 		 * row that traps and the CPU routes it. Anything else means
@@ -3009,6 +3027,7 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		fib_info_put(fib_work->fen_info.fi);
 		break;
 	case FIB_EVENT_ENTRY_DEL:
+		otto_l3synth_prefix_changed(ctrl, &fib_work->fen_info.info);
 		if (otto_l3_fib_del_v4(ctrl, &fib_work->fen_info) && fib_work->fen_info.dst_len)
 			otto_l3_prefix_deleted(ctrl, ROUTE_TYPE_IP4UC);
 
@@ -3023,6 +3042,7 @@ static void otto_l3_fib_event_work_do(struct work_struct *work)
 		fib_rule_put(rule);
 		break;
 	}
+	otto_l3synth_request(ctrl);
 	otto_l3pie_lookup_finish(ctrl, &fib_work->ipv6);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
@@ -3042,10 +3062,13 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 	switch (fib_work->event) {
 	case FIB_EVENT_ENTRY_REPLACE:
 	case FIB_EVENT_ENTRY_APPEND:
-		err = otto_l3_fib_add_v6(ctrl, &fib_work->fen6_info, fib_work->members);
+		err = otto_l3synth_prefix_changed(ctrl, &fib_work->fen6_info.info);
+		if (!err)
+			err = otto_l3_fib_add_v6(ctrl, &fib_work->fen6_info, fib_work->members);
 		otto_l3_local_prefix_check(ctrl, &fib_work->fen6_info.info);
 		break;
 	case FIB_EVENT_ENTRY_DEL:
+		otto_l3synth_prefix_changed(ctrl, &fib_work->fen6_info.info);
 		if (otto_l3_fib_del_v6(ctrl, &fib_work->fen6_info, fib_work->members) &&
 		    fib_work->fen6_info.rt->fib6_dst.plen)
 			otto_l3_prefix_deleted(ctrl, ROUTE_TYPE_IP6UC);
@@ -3057,6 +3080,7 @@ static void otto_l3_fib6_event_work_do(struct work_struct *work)
 		dev_err_ratelimited(ctrl->dev, "FIB6 event %ld failed: %d\n",
 				    fib_work->event, err);
 	}
+	otto_l3synth_request(ctrl);
 	otto_l3pie_lookup_finish(ctrl, &fib_work->ipv6);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
@@ -3180,6 +3204,7 @@ static void otto_l3_net_event_work_do(struct work_struct *work)
 	mutex_lock(&net_work->ctrl->resource_lock);
 	err = otto_l3_nexthop_update(net_work->ctrl, net_work->ipv6, net_work->ifindex,
 				     &net_work->gw_addr, net_work->mac, net_work->valid);
+	otto_l3synth_request(net_work->ctrl);
 	mutex_unlock(&net_work->ctrl->resource_lock);
 
 	/* The CPU sees none of the frames the switch routes, so the kernel
@@ -3378,6 +3403,11 @@ const struct otto_l3_config otto_l3_930x_cfg = {
 	.offload_resume = otto_l3tbl_930x_offload_resume,
 	.routes_clear = otto_l3tbl_930x_routes_clear,
 	.cpu_nh_setup = otto_l3tbl_930x_cpu_nh_setup,
+	.synth_hosts = MAX_HOST_ROUTES,
+	.synth_room = otto_l3tbl_synth_room,
+	.synth_prepare = otto_l3tbl_route_intf_get,
+	.synth_clear = otto_l3tbl_synth_clear,
+	.synth_used = otto_l3tbl_930x_synth_used,
 };
 
 const struct otto_l3_config otto_l3_931x_cfg = {
@@ -3394,11 +3424,15 @@ static const struct of_device_id otto_l3_of_ids[] = {
 enum otto_l3_devlink_param_id {
 	OTTO_L3_DEVLINK_PARAM_ID_BASE = DEVLINK_PARAM_GENERIC_ID_MAX,
 	OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD,
+	OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
 };
 
 static const struct devlink_param otto_l3_devlink_params[] = {
 	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD,
 				 "l3_route_offload", DEVLINK_PARAM_TYPE_U8,
+				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
+	DSA_DEVLINK_PARAM_DRIVER(OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS,
+				 "l3_host_synthesis", DEVLINK_PARAM_TYPE_BOOL,
 				 BIT(DEVLINK_PARAM_CMODE_RUNTIME)),
 };
 
@@ -3433,6 +3467,9 @@ int otto_l3_devlink_param_get(struct dsa_switch *ds, u32 id, struct devlink_para
 	case OTTO_L3_DEVLINK_PARAM_ID_ROUTE_OFFLOAD:
 		ctx->val.vu8 = otto_l3_offload_state(ctrl, READ_ONCE(ctrl->route_offload));
 		return 0;
+	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
+		ctx->val.vbool = READ_ONCE(ctrl->synthesize);
+		return 0;
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -3451,6 +3488,9 @@ int otto_l3_devlink_param_set(struct dsa_switch *ds, u32 id, struct devlink_para
 			err = -EINVAL;
 		else
 			err = otto_l3tbl_mode_set(ctrl, ctx->val.vu8 == OTTO_L3_OFFLOAD_ENABLED);
+		break;
+	case OTTO_L3_DEVLINK_PARAM_ID_HOST_SYNTHESIS:
+		err = otto_l3synth_set(ctrl, ctx->val.vbool);
 		break;
 	default:
 		err = -EOPNOTSUPP;
@@ -3499,6 +3539,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 
 	otto_l3_devlink_unregister(priv);
 
+	otto_l3synth_stop(ctrl);
 	/* A replay would register the FIB notifier again */
 	disable_delayed_work_sync(&ctrl->resync_work);
 	disable_delayed_work_sync(&ctrl->guard_work);
@@ -3566,6 +3607,12 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
+	/* The walk below cannot have the hosts under a route go with it. If one
+	 * stays, so do the routes, and the replay replaces them one by one.
+	 */
+	if (otto_l3synth_purge(ctrl))
+		goto unlock;
+
 	list_for_each_entry_safe(r, tmp, &fw->ctrl->routes_list, list)
 		if (r->tb_id)
 			otto_l3_route_teardown(fw->ctrl, r);
@@ -3576,6 +3623,7 @@ static void otto_l3_fib_flush_work_do(struct work_struct *work)
 	ctrl->replay_failed = 0;
 	ctrl->prefix_full = 0;
 	ctrl->prefix_changed = false;
+unlock:
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 }
@@ -3770,6 +3818,7 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	err = otto_l3pie_isolation_init(ctrl);
 	if (err)
 		return err;
+	otto_l3synth_init(ctrl);
 	INIT_WORK(&ctrl->fwd_report_work, otto_l3_fwd_report_work_do);
 	INIT_WORK(&ctrl->fwd_work, otto_l3_fwd_work_do);
 	disable_work(&ctrl->fwd_work);
