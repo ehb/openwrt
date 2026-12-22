@@ -9,6 +9,7 @@
 #include <linux/math64.h>
 #include <linux/netdevice.h>
 #include <linux/regmap.h>
+#include <linux/tc_act/tc_csum.h>
 #include <net/flow_offload.h>
 #include <net/psample.h>
 #include <linux/rhashtable.h>
@@ -356,6 +357,37 @@ static void otto_tc_flow_bypass_all(struct rtl83xx_flow *flow)
 	flow->rule.bypass_ibc_sc = true;
 }
 
+/* The DSCP in the first word of an IP header */
+#define OTTO_TC_IP4_DSCP	GENMASK(23, 18)
+#define OTTO_TC_IP6_DSCP	GENMASK(27, 22)
+
+/* The DSCP that a pedit action writes. All else is refused: other fields, the ECN bits
+ * next to it, and rules that match more than the IP version whose header it edits.
+ */
+static int otto_tc_dscp_parse(const struct flow_action_entry *act, const struct rtl83xx_flow *flow,
+			      struct netlink_ext_ack *extack)
+{
+	u32 field = ~ntohl((__force __be32)act->mangle.mask);
+	u32 val = ntohl((__force __be32)act->mangle.val);
+
+	if (act->mangle.offset || (val & ~field) || flow->rule.frame_type_m != 3)
+		goto unsupported;
+
+	if (act->mangle.htype == FLOW_ACT_MANGLE_HDR_TYPE_IP4 && field == OTTO_TC_IP4_DSCP &&
+	    flow->rule.frame_type == 2)
+		return FIELD_GET(OTTO_TC_IP4_DSCP, val);
+
+	if (act->mangle.htype == FLOW_ACT_MANGLE_HDR_TYPE_IP6 && field == OTTO_TC_IP6_DSCP &&
+	    flow->rule.frame_type == 3)
+		return FIELD_GET(OTTO_TC_IP6_DSCP, val);
+
+unsupported:
+	NL_SET_ERR_MSG_MOD(extack,
+			   "pedit: only the DSCP (retain 0xfc), in a rule for that IP version");
+
+	return -EOPNOTSUPP;
+}
+
 /* Linux runs the actions of a rule one after another, the PIE all at once. Take only
  * lists where that makes no difference: a copy holds the frame as it came in, and
  * nothing runs after an action that ends the list.
@@ -363,7 +395,7 @@ static void otto_tc_flow_bypass_all(struct rtl83xx_flow *flow)
 static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow_rule *rule,
 					 struct netlink_ext_ack *extack)
 {
-	bool end = false, police = false;
+	bool end = false, police = false, pedit = false, csum = false;
 	const struct flow_action_entry *act;
 	int i;
 
@@ -431,6 +463,21 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 				return -EOPNOTSUPP;
 			}
 			break;
+		case FLOW_ACTION_MANGLE:
+			if (!priv->tc->act_dscp) {
+				NL_SET_ERR_MSG_MOD(extack, "pedit not supported on this switch");
+				return -EOPNOTSUPP;
+			}
+			pedit = true;
+			csum = act->mangle.htype == FLOW_ACT_MANGLE_HDR_TYPE_IP4;
+			break;
+		case FLOW_ACTION_CSUM:
+			if (!pedit || act->csum_flags != TCA_CSUM_UPDATE_FLAG_IPV4HDR) {
+				NL_SET_ERR_MSG_MOD(extack, "csum: only ip4h, after pedit");
+				return -EOPNOTSUPP;
+			}
+			csum = false;
+			break;
 		default:
 			/* FLOW_ACTION_VLAN_PUSH / _POP map to the ivid/ovid PIE
 			 * action fields via the translation in otto_tc_add_flow(),
@@ -440,6 +487,12 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 			 */
 			return -EOPNOTSUPP;
 		}
+	}
+
+	/* The switch corrects the checksum anyway, Linux only if told to */
+	if (csum) {
+		NL_SET_ERR_MSG_MOD(extack, "pedit of an IPv4 header needs csum ip4h behind it");
+		return -EOPNOTSUPP;
 	}
 
 	return 0;
@@ -621,8 +674,13 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			break;
 
 		case FLOW_ACTION_MANGLE:
-			dev_err(priv->dev, "unsupported action: MANGLE\n");
-			return -EOPNOTSUPP;
+			dev_dbg(priv->dev, "action MANGLE\n");
+			err = otto_tc_dscp_parse(act, flow, f->common.extack);
+			if (err < 0)
+				return err;
+			flow->rule.rmk_sel = true;
+			flow->rule.rmk_data = RTL838X_PIE_RMK_DSCP(err);
+			break;
 
 		case FLOW_ACTION_ADD:
 			dev_err(priv->dev, "unsupported action: ADD\n");
@@ -652,8 +710,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			break;
 
 		case FLOW_ACTION_CSUM:
-			dev_err(priv->dev, "unsupported action: CSUM\n");
-			return -EOPNOTSUPP;
+			break;
 
 		case FLOW_ACTION_REDIRECT:
 		case FLOW_ACTION_MIRRED:
@@ -705,6 +762,13 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			dev_err(priv->dev, "unsupported action: %d\n", act->id);
 			return -EOPNOTSUPP;
 		}
+	}
+
+	/* An entry holds the data of four actions, and one of them is the counter */
+	if (flow->rule.mir_sel && flow->rule.meter_sel && flow->rule.nopri_sel &&
+	    flow->rule.rmk_sel) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "too many actions in one rule");
+		return -EOPNOTSUPP;
 	}
 
 	return 0;
@@ -2851,6 +2915,7 @@ const struct otto_tc_cfg otto_tc_838x_cfg = {
 	.queue_max_burst = 32768,
 	.max_policer_rate = RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX,
 	.act_priority = true,
+	.act_dscp = true,
 
 	.egress_shaper_set = otto_tc_838x_egress_shaper_set,
 	.port_policer_set = otto_tc_838x_port_policer_set,

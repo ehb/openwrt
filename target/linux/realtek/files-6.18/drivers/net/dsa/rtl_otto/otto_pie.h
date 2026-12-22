@@ -14,6 +14,9 @@
 /* Egress tag status action of RTL838x: both tags leave as they came in */
 #define RTL838X_PIE_TAGST_KEEP	(2 << 2 | 2)
 
+/* Remarking action of RTL838x */
+#define RTL838X_PIE_RMK_DSCP(dscp)	(2 << 6 | (dscp))
+
 #define PIE_BLOCK_SIZE 128
 #define MAX_PIE_ENTRIES (18 * PIE_BLOCK_SIZE)
 #define MAX_COUNTERS 2048
