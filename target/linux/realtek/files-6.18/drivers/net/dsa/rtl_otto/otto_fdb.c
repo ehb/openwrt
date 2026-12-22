@@ -1362,33 +1362,32 @@ static bool otto_fdb_mdb_entry_valid(const struct otto_l2_entry *e)
 	       e->mc_portmask_index < MC_PMASK_GROUPS;
 }
 
-static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
+static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, u64 ports)
 {
 	int mc_group = find_first_zero_bit(priv->mc_group_bm, MC_PMASK_GROUPS);
-	u64 portmask;
 
 	if (mc_group >= MC_PMASK_GROUPS)
 		return -1;
 
 	set_bit(mc_group, priv->mc_group_bm);
-	portmask = BIT_ULL(port);
-	priv->l2->write_mcast_pmask(mc_group, portmask);
+	priv->mc_host_dbs[mc_group] = 0;
+	priv->l2->write_mcast_pmask(mc_group, ports);
 
 	return mc_group;
 }
 
-static int otto_fdb_mc_group_add_port(struct otto_dsa_priv *priv, int mc_group, int port)
+static int otto_fdb_mc_group_add_ports(struct otto_dsa_priv *priv, int mc_group, u64 ports)
 {
 	u64 portmask;
 	int ret;
 
-	pr_debug("%s: %d\n", __func__, port);
+	pr_debug("%s: %llx\n", __func__, ports);
 
 	ret = priv->l2->read_mcast_pmask(mc_group, &portmask);
 	if (ret)
 		return ret;
 
-	portmask |= BIT_ULL(port);
+	portmask |= ports;
 	priv->l2->write_mcast_pmask(mc_group, portmask);
 
 	return 0;
@@ -1480,14 +1479,45 @@ static int otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
 	return otto_fdb_mc_group_del_port(priv, mc_group, port, empty);
 }
 
+/* Add @ports to the group of @mac in @hw_vid, and return its number */
+static int otto_fdb_mc_add(struct otto_dsa_priv *priv, u64 mac, u16 hw_vid, u64 ports,
+			   u32 host_dbs)
+{
+	struct otto_l2_entry e;
+	int err, idx, mc_group;
+
+	idx = otto_l2_find_slot(priv, priv->l2->hash_seed(mac, hw_vid), &e);
+	if (idx < 0)
+		return idx;
+
+	if (e.valid) {
+		if (!otto_fdb_mdb_entry_valid(&e))
+			return -EIO;
+
+		mc_group = e.mc_portmask_index;
+		err = otto_fdb_mc_group_add_ports(priv, mc_group, ports);
+		if (err)
+			return err;
+	} else {
+		mc_group = otto_fdb_mc_group_alloc(priv, ports);
+		if (mc_group < 0)
+			return -ENOSPC;
+
+		otto_fdb_mc_entry_setup(&e, hw_vid, mac, mc_group);
+		otto_l2_write(priv, idx, &e);
+	}
+	priv->mc_host_dbs[mc_group] |= host_dbs;
+
+	return mc_group;
+}
+
 int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db)
 {
-	u64 seed, mac = ether_addr_to_u64(mdb->addr);
+	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	struct otto_l2_entry e;
-	int idx, vid, mc_group;
+	int ret;
 
 	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
 
@@ -1509,27 +1539,10 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
-	seed = priv->l2->hash_seed(mac, vid);
-	idx = otto_l2_find_slot(priv, seed, &e);
-	if (idx < 0)
-		return idx;
+	ret = otto_fdb_mc_add(priv, mac, otto_vlan_db_vid(priv, &db, mdb->vid), BIT_ULL(port),
+			      dsa_is_cpu_port(ds, port) ? BIT(db.bridge.num) : 0);
 
-	if (e.valid) {
-		if (!otto_fdb_mdb_entry_valid(&e))
-			return -EIO;
-
-		return otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-	}
-
-	mc_group = otto_fdb_mc_group_alloc(priv, port);
-	if (mc_group < 0)
-		return -ENOSPC;
-
-	otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
-	otto_l2_write(priv, idx, &e);
-
-	return 0;
+	return min(ret, 0);
 }
 
 int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
@@ -1554,10 +1567,6 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 		return 0;
 	}
 
-	if (mdb->vid && dsa_is_cpu_port(ds, port) &&
-	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
-		return 0;
-
 	guard(mutex)(&priv->reg_mutex);
 
 	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
@@ -1568,6 +1577,12 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 
 	if (!otto_fdb_mdb_entry_valid(&e))
 		return -EIO;
+
+	if (dsa_is_cpu_port(ds, port)) {
+		priv->mc_host_dbs[e.mc_portmask_index] &= ~BIT(db.bridge.num);
+		if (priv->mc_host_dbs[e.mc_portmask_index])
+			return 0;
+	}
 
 	ret = otto_fdb_mc_group_del_lag_port(priv, e.mc_portmask_index, port, &empty);
 	if (ret)
