@@ -102,6 +102,13 @@ static enum dsa_tag_protocol otto_dsa_get_tag_protocol(struct dsa_switch *ds,
 	return DSA_TAG_PROTO_RTL_OTTO;
 }
 
+/* The ethernet driver takes the software timestamps of all ports */
+static int otto_dsa_get_ts_info(struct dsa_switch *ds, int port,
+				struct kernel_ethtool_ts_info *info)
+{
+	return ethtool_op_get_ts_info(dsa_to_port(ds, port)->user, info);
+}
+
 /* Can be called in atomic context */
 static void otto_dsa_port_set_host_flood(struct dsa_switch *ds, int port, bool uc, bool mc)
 {
@@ -703,6 +710,7 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 
 static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
+	.get_ts_info		= otto_dsa_get_ts_info,
 	.setup			= otto_dsa_83xx_setup,
 
 	.phylink_get_caps	= otto_mac_phylink_get_caps,
@@ -781,6 +789,7 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 
 static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
+	.get_ts_info		= otto_dsa_get_ts_info,
 	.setup			= otto_dsa_93xx_setup,
 
 	.phylink_get_caps	= otto_mac_phylink_get_caps,

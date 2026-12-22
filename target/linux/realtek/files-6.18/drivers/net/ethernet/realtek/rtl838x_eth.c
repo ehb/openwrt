@@ -1170,10 +1170,23 @@ static int rteth_get_dsa_port(struct sk_buff *skb, struct net_device *dev)
 	return -ENOENT;
 }
 
+/* The program gets its frame back with the timestamp. Leave out what follows the @len
+ * bytes of the frame: the tag of DSA, or the room for the FCS.
+ */
+static void rteth_tx_timestamp(struct sk_buff *skb, unsigned int len)
+{
+	unsigned int added = skb->len - len;
+
+	__skb_trim(skb, len);
+	skb_tx_timestamp(skb);
+	__skb_put(skb, added);
+}
+
 static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	int port, slot, len = skb->len, ring = skb_get_queue_mapping(skb);
 	struct rteth_ctrl *ctrl = netdev_priv(dev);
+	unsigned int frame_len = skb->len;
 	struct sk_buff **packet_skb;
 	struct rteth_frag *frag;
 	dma_addr_t packet_dma;
@@ -1204,6 +1217,8 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	if (port < 0)
 		len += ETH_FCS_LEN; /* No reusable 4 byte tag, add space for 4 byte layer 2 FCS */
+	else
+		frame_len -= ETH_FCS_LEN;
 
 	len = max(ETH_ZLEN + ETH_FCS_LEN, len);
 	if (unlikely(skb_put_padto(skb, len))) {
@@ -1226,6 +1241,8 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	if (port >= 0)
 		ctrl->cfg->create_tx_header(frag, port, min_t(u32, skb->priority, 7));
+
+	rteth_tx_timestamp(skb, frame_len);
 
 	/* Hand frag over to switch */
 	dma_wmb();
@@ -1797,6 +1814,7 @@ static const struct phylink_mac_ops rteth_mac_ops = {
 };
 
 static const struct ethtool_ops rteth_ethtool_ops = {
+	.get_ts_info		= ethtool_op_get_ts_info,
 	.get_link_ksettings	= rteth_get_link_ksettings,
 	.set_link_ksettings	= rteth_set_link_ksettings,
 };
