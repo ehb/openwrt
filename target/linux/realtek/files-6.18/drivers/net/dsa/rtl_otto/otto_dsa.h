@@ -487,6 +487,8 @@ struct otto_dsa_priv {
 	 * member, but only the primary member holds the group bit.
 	 */
 	u64 mc_lag_del[MAX_MC_GROUPS];
+	/** @mc_host_dbs: Per multicast group, the bridges (by number) with it on the CPU port */
+	u32 mc_host_dbs[MAX_MC_GROUPS];
 	struct rhashtable tc_ht;
 	bool tc_initialized;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */

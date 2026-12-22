@@ -23,6 +23,10 @@
 #include "otto_lag.h"
 #include "otto_dsa.h"
 
+/* Where a database has an address, if not 0: on a port, plus 1, or on a LAG */
+#define OTTO_FDB_DEST_PORT(port)	((port) + 1)
+#define OTTO_FDB_DEST_LAG(group)	(BIT(7) | (group))
+
 /* What keeps an L2 entry in the table besides the switch: the bridge that
  * added it, a local VLAN upper, and the routes forwarding through it. A key
  * has one record at most, at the L2 index it was last claimed at. Look it up
@@ -38,7 +42,8 @@ struct otto_l2_hold {
 	u64 gen;
 	int row;
 	unsigned int routes;
-	bool fdb;
+	bool fdb;	/* A database has the address, so one of these is set */
+	u8 dest[OTTO_DSA_MAX_BRIDGES];	/* Where, by otto_fdb_db_num() */
 	u16 vlan_mac_vid;	/* Zero when no VLAN upper holds this row */
 	bool seen;	/* Found in the current VLAN upper scan */
 };
@@ -421,29 +426,12 @@ void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port)
 	}
 }
 
-/* Does another database still need a host entry that @db gives up? Standalone
- * ports share VID 0. All databases share the entries of any other VID, and
- * dsa_fdb_present_in_other_db() compares only databases of one type.
+/* Databases can share an entry. A bridge goes by its number here, they start at
+ * 1, and all standalone ports together are 0.
  */
-static bool otto_fdb_host_still_held(struct dsa_switch *ds, int port,
-				     const unsigned char *addr, u16 vid,
-				     struct dsa_db db)
+static unsigned int otto_fdb_db_num(const struct dsa_db *db)
 {
-	struct dsa_db other = {};
-
-	if (!dsa_is_cpu_port(ds, port) || (!vid && db.type != DSA_DB_PORT))
-		return false;
-
-	if (dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
-		return true;
-
-	if (!vid)
-		return false;
-
-	/* A database that equals none: bridge numbers start at 1, dp is set */
-	other.type = db.type == DSA_DB_PORT ? DSA_DB_BRIDGE : DSA_DB_PORT;
-
-	return dsa_fdb_present_in_other_db(ds, port, addr, vid, other);
+	return db->type == DSA_DB_BRIDGE ? db->bridge.num : 0;
 }
 
 /* An address of a standalone port, which DSA enters without a VID */
@@ -537,12 +525,14 @@ static int otto_fdb_add_failed(struct otto_dsa_priv *priv, int port, const unsig
 	return otto_fdb_missing_add(priv, ether_addr_to_u64(addr), db->dp->index);
 }
 
-/* A static entry on @port, or on LAG @lag_group unless that is negative. RTL83xx
- * names a member of the LAG, @port, which stands for all of them.
+/* A static entry for database @num. RTL83xx names a member of a LAG, which stands
+ * for all of them. Where databases share the entry the last one decides.
  */
-static int otto_fdb_static_add(struct otto_dsa_priv *priv, int port, int lag_group,
+static int otto_fdb_static_add(struct otto_dsa_priv *priv, unsigned int num, u8 dest,
 			       u64 mac, u16 hw_vid)
 {
+	int lag_group = dest & OTTO_FDB_DEST_LAG(0) ? dest ^ OTTO_FDB_DEST_LAG(0) : -1;
+	int port = lag_group < 0 ? dest - 1 : priv->lag_primary[lag_group];
 	u64 seed = priv->l2->hash_seed(mac, hw_vid);
 	struct otto_l2_entry e = {};
 	struct otto_l2_hold *h;
@@ -558,6 +548,7 @@ static int otto_fdb_static_add(struct otto_dsa_priv *priv, int port, int lag_gro
 	if (IS_ERR(h))
 		return PTR_ERR(h);
 	h->fdb = true;
+	h->dest[num] = dest;
 
 	/* Routes forwarding through this entry to another port would follow it
 	 * to this one. Those of a port that is alone trap when they are placed
@@ -586,7 +577,8 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	err = otto_fdb_static_add(priv, port, -1, mac, otto_vlan_db_vid(priv, &db, vid));
+	err = otto_fdb_static_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac,
+				  otto_vlan_db_vid(priv, &db, vid));
 	if (err)
 		return otto_fdb_add_failed(priv, port, addr, vid, &db, err);
 
@@ -601,11 +593,10 @@ int otto_fdb_lag_add(struct dsa_switch *ds, struct dsa_lag lag,
 		     const struct dsa_db db)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-	int group = lag.id - 1;
 
 	guard(mutex)(&priv->reg_mutex);
 
-	return otto_fdb_static_add(priv, priv->lag_primary[group], group,
+	return otto_fdb_static_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_LAG(lag.id - 1),
 				   ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
 }
 
@@ -664,18 +655,35 @@ static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold 
 	otto_fdb_hold_put(priv, h);
 }
 
-static void otto_fdb_static_del(struct otto_dsa_priv *priv, u64 mac, u16 hw_vid)
+/* Database @num gives up its entry. If another one has the address, that is
+ * where the entry goes.
+ */
+static void otto_fdb_static_drop(struct otto_dsa_priv *priv, struct otto_l2_hold *h,
+				 unsigned int num, u64 mac, u16 hw_vid)
 {
-	struct otto_l2_hold *h;
-
-	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(mac, hw_vid));
-	if (!h)
-		return;
+	h->dest[num] = 0;
+	for (num = 0; num < OTTO_DSA_MAX_BRIDGES; num++) {
+		if (h->dest[num]) {
+			otto_fdb_static_add(priv, num, h->dest[num], mac, hw_vid);
+			return;
+		}
+	}
 	h->fdb = false;
 
 	if (h->vlan_mac_vid)
 		otto_fdb_vlan_macs_changed(priv);
 	otto_fdb_static_put(priv, h);
+}
+
+/* The bridge may have moved the address to another place before it deletes it at @dest */
+static void otto_fdb_static_del(struct otto_dsa_priv *priv, unsigned int num, u8 dest,
+				u64 mac, u16 hw_vid)
+{
+	struct otto_l2_hold *h;
+
+	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(mac, hw_vid));
+	if (h && h->dest[num] == dest)
+		otto_fdb_static_drop(priv, h, num, mac, hw_vid);
 }
 
 int otto_fdb_port_del(struct dsa_switch *ds, int port,
@@ -692,10 +700,13 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
 		otto_fdb_missing_del(priv, mac, BIT_ULL(db.dp->index));
 
-	if (otto_fdb_host_still_held(ds, port, addr, vid, db))
+	/* DSA knows which of the standalone ports have it */
+	if (dsa_is_cpu_port(ds, port) && db.type == DSA_DB_PORT &&
+	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
 		return 0;
 
-	otto_fdb_static_del(priv, mac, otto_vlan_db_vid(priv, &db, vid));
+	otto_fdb_static_del(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac,
+			    otto_vlan_db_vid(priv, &db, vid));
 
 	return 0;
 }
@@ -708,7 +719,8 @@ int otto_fdb_lag_del(struct dsa_switch *ds, struct dsa_lag lag,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	otto_fdb_static_del(priv, ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
+	otto_fdb_static_del(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_LAG(lag.id - 1),
+			    ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
 
 	return 0;
 }
@@ -1232,33 +1244,32 @@ static bool otto_fdb_mdb_entry_valid(const struct otto_l2_entry *e)
 	       e->mc_portmask_index < MC_PMASK_GROUPS;
 }
 
-static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, int port)
+static int otto_fdb_mc_group_alloc(struct otto_dsa_priv *priv, u64 ports)
 {
 	int mc_group = find_first_zero_bit(priv->mc_group_bm, MC_PMASK_GROUPS);
-	u64 portmask;
 
 	if (mc_group >= MC_PMASK_GROUPS)
 		return -1;
 
 	set_bit(mc_group, priv->mc_group_bm);
-	portmask = BIT_ULL(port);
-	priv->l2->write_mcast_pmask(mc_group, portmask);
+	priv->mc_host_dbs[mc_group] = 0;
+	priv->l2->write_mcast_pmask(mc_group, ports);
 
 	return mc_group;
 }
 
-static int otto_fdb_mc_group_add_port(struct otto_dsa_priv *priv, int mc_group, int port)
+static int otto_fdb_mc_group_add_ports(struct otto_dsa_priv *priv, int mc_group, u64 ports)
 {
 	u64 portmask;
 	int ret;
 
-	pr_debug("%s: %d\n", __func__, port);
+	pr_debug("%s: %llx\n", __func__, ports);
 
 	ret = priv->l2->read_mcast_pmask(mc_group, &portmask);
 	if (ret)
 		return ret;
 
-	portmask |= BIT_ULL(port);
+	portmask |= ports;
 	priv->l2->write_mcast_pmask(mc_group, portmask);
 
 	return 0;
@@ -1350,14 +1361,45 @@ static int otto_fdb_mc_group_del_lag_port(struct otto_dsa_priv *priv,
 	return otto_fdb_mc_group_del_port(priv, mc_group, port, empty);
 }
 
+/* Add @ports to the group of @mac in @hw_vid, and return its number */
+static int otto_fdb_mc_add(struct otto_dsa_priv *priv, u64 mac, u16 hw_vid, u64 ports,
+			   u32 host_dbs)
+{
+	struct otto_l2_entry e;
+	int err, idx, mc_group;
+
+	idx = otto_l2_find_slot(priv, priv->l2->hash_seed(mac, hw_vid), &e);
+	if (idx < 0)
+		return idx;
+
+	if (e.valid) {
+		if (!otto_fdb_mdb_entry_valid(&e))
+			return -EIO;
+
+		mc_group = e.mc_portmask_index;
+		err = otto_fdb_mc_group_add_ports(priv, mc_group, ports);
+		if (err)
+			return err;
+	} else {
+		mc_group = otto_fdb_mc_group_alloc(priv, ports);
+		if (mc_group < 0)
+			return -ENOSPC;
+
+		otto_fdb_mc_entry_setup(&e, hw_vid, mac, mc_group);
+		otto_l2_write(priv, idx, &e);
+	}
+	priv->mc_host_dbs[mc_group] |= host_dbs;
+
+	return mc_group;
+}
+
 int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 			  const struct switchdev_obj_port_mdb *mdb,
 			  const struct dsa_db db)
 {
-	u64 seed, mac = ether_addr_to_u64(mdb->addr);
+	u64 mac = ether_addr_to_u64(mdb->addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	struct otto_l2_entry e;
-	int idx, vid, mc_group;
+	int ret;
 
 	pr_debug("In %s port %d, mac %llx, vid: %d\n", __func__, port, mac, mdb->vid);
 
@@ -1379,27 +1421,10 @@ int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
-	seed = priv->l2->hash_seed(mac, vid);
-	idx = otto_l2_find_slot(priv, seed, &e);
-	if (idx < 0)
-		return idx;
+	ret = otto_fdb_mc_add(priv, mac, otto_vlan_db_vid(priv, &db, mdb->vid), BIT_ULL(port),
+			      dsa_is_cpu_port(ds, port) ? BIT(db.bridge.num) : 0);
 
-	if (e.valid) {
-		if (!otto_fdb_mdb_entry_valid(&e))
-			return -EIO;
-
-		return otto_fdb_mc_group_add_port(priv, e.mc_portmask_index, port);
-	}
-
-	mc_group = otto_fdb_mc_group_alloc(priv, port);
-	if (mc_group < 0)
-		return -ENOSPC;
-
-	otto_fdb_mc_entry_setup(&e, vid, mac, mc_group);
-	otto_l2_write(priv, idx, &e);
-
-	return 0;
+	return min(ret, 0);
 }
 
 int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
@@ -1424,10 +1449,6 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 		return 0;
 	}
 
-	if (mdb->vid && dsa_is_cpu_port(ds, port) &&
-	    dsa_mdb_present_in_other_db(ds, port, mdb, db))
-		return 0;
-
 	guard(mutex)(&priv->reg_mutex);
 
 	vid = otto_vlan_db_vid(priv, &db, mdb->vid);
@@ -1438,6 +1459,12 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 
 	if (!otto_fdb_mdb_entry_valid(&e))
 		return -EIO;
+
+	if (dsa_is_cpu_port(ds, port)) {
+		priv->mc_host_dbs[e.mc_portmask_index] &= ~BIT(db.bridge.num);
+		if (priv->mc_host_dbs[e.mc_portmask_index])
+			return 0;
+	}
 
 	ret = otto_fdb_mc_group_del_lag_port(priv, e.mc_portmask_index, port, &empty);
 	if (ret)
