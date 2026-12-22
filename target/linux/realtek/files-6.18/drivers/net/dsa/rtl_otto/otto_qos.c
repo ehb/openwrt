@@ -17,10 +17,8 @@
 #define RTL931X_PRI_SEL_PORT_PRI(p)		(0x900C + (((p) / 10) * 4))
 #define RTL930X_PORT_TBL_IDX_CTRL(port)		(0x9B20 + (((port) / 16) * 4))
 #define RTL931X_PORT_TBL_IDX_CTRL(port)		(0x9064 + (((port) / 16) * 4))
-#define RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port) \
-						(((port) & 0xF) << 1)
-#define RTL93XX_PORT_TBL_IDX_CTRL_IDX_MASK(port) \
-						(0x3 << RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port))
+#define OTTO_PORT_TBL_IDX_CTRL_IDX_OFFSET(port)	(((port) & 0xF) << 1)
+#define OTTO_PORT_TBL_IDX_CTRL_IDX_MASK(port)	(0x3 << OTTO_PORT_TBL_IDX_CTRL_IDX_OFFSET(port))
 
 #define RTL930X_REMAP_DSCP(p)			(0x9B04 + (((p) / 10) * 4))
 #define RTL931X_REMAP_DSCP(p)			(0x9034 + (((p) / 10) * 4))
@@ -74,10 +72,11 @@
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))
 #define RTL931X_PRI_SEL_TBL_CTRL(group)		(0x9074 + ((group) * 8))
 
-#define RTL93XX_PRI_SEL_TBL_CTRL_OTAG_MASK	GENMASK(19, 16)
-#define RTL93XX_PRI_SEL_TBL_CTRL_ITAG_MASK	GENMASK(15, 12)
-#define RTL93XX_PRI_SEL_TBL_CTRL_DSCP_MASK	GENMASK(11, 8)
-#define RTL93XX_PRI_SEL_TBL_CTRL_PORT_MASK	GENMASK(3, 0)
+/* The fields have 3 bits on RTL83xx and 4 on RTL93xx, the weights go up to 7 */
+#define OTTO_PRI_SEL_TBL_CTRL_OTAG_MASK		GENMASK(18, 16)
+#define OTTO_PRI_SEL_TBL_CTRL_ITAG_MASK		GENMASK(14, 12)
+#define OTTO_PRI_SEL_TBL_CTRL_DSCP_MASK		GENMASK(10, 8)
+#define OTTO_PRI_SEL_TBL_CTRL_PORT_MASK		GENMASK(2, 0)
 
 /* port: 0-23, index: 0-7 */
 #define RTL930X_SCHED_PORT_Q_CTRL_SET0(port, index) \
@@ -150,7 +149,7 @@ struct otto_qos_trust {
 	u8 sel[2];
 };
 
-static const struct otto_qos_trust otto_qos_93xx_trust[] = {
+static const struct otto_qos_trust otto_qos_trust_groups[] = {
 	{ 2, { DCB_APP_SEL_PCP, IEEE_8021QAZ_APP_SEL_DSCP } },
 	{ 1, { DCB_APP_SEL_PCP } },
 	{ 1, { IEEE_8021QAZ_APP_SEL_DSCP } },
@@ -159,6 +158,33 @@ static const struct otto_qos_trust otto_qos_93xx_trust[] = {
 
 static int otto_qos_max_available_queue[] = {0, 1, 2, 3, 4, 5, 6, 7};
 static int otto_qos_default_queue_weights[] = {1, 1, 1, 1, 1, 1, 1, 1};
+
+static bool otto_qos_trusts(const struct otto_qos_trust *trust, u8 sel)
+{
+	return memchr(trust->sel, sel, trust->nsel);
+}
+
+static u32 otto_qos_trust_weights(const struct otto_qos_trust *trust)
+{
+	u32 v = FIELD_PREP(OTTO_PRI_SEL_TBL_CTRL_PORT_MASK, 3);
+
+	if (otto_qos_trusts(trust, IEEE_8021QAZ_APP_SEL_DSCP))
+		v |= FIELD_PREP(OTTO_PRI_SEL_TBL_CTRL_DSCP_MASK, 5);
+
+	if (otto_qos_trusts(trust, DCB_APP_SEL_PCP))
+		v |= FIELD_PREP(OTTO_PRI_SEL_TBL_CTRL_ITAG_MASK, 6) |
+		     FIELD_PREP(OTTO_PRI_SEL_TBL_CTRL_OTAG_MASK, 7);
+
+	return v;
+}
+
+/* For the families that have the registers of the groups one after the other */
+static void otto_qos_set_trust_groups(struct otto_dsa_priv *priv, int pri_sel_tbl_ctrl)
+{
+	for (int group = 0; group < ARRAY_SIZE(otto_qos_trust_groups); group++)
+		regmap_write(priv->map, pri_sel_tbl_ctrl + group * 4,
+			     otto_qos_trust_weights(&otto_qos_trust_groups[group]));
+}
 
 u32 otto_qos_838x_get_egress_rate(struct otto_dsa_priv *priv, int port)
 {
@@ -618,25 +644,6 @@ const struct otto_qos_cfg otto_qos_839x_cfg = {
 	.init = otto_qos_839x_init,
 };
 
-static bool otto_qos_trusts(const struct otto_qos_trust *trust, u8 sel)
-{
-	return memchr(trust->sel, sel, trust->nsel);
-}
-
-static u32 otto_qos_93xx_trust_weights(const struct otto_qos_trust *trust)
-{
-	u32 v = FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_PORT_MASK, 3);
-
-	if (otto_qos_trusts(trust, IEEE_8021QAZ_APP_SEL_DSCP))
-		v |= FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_DSCP_MASK, 5);
-
-	if (otto_qos_trusts(trust, DCB_APP_SEL_PCP))
-		v |= FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_ITAG_MASK, 6) |
-		     FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_OTAG_MASK, 7);
-
-	return v;
-}
-
 static void otto_qos_930x_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
 {
 	u32 v = 0;
@@ -867,10 +874,7 @@ static void otto_qos_930x_init(struct otto_dsa_priv *priv)
 	otto_qos_930x_prio2queue_matrix(priv, otto_qos_max_available_queue);
 	otto_qos_remap_pcp(priv, RTL930X_PRI_SEL_REMAP_IPRI_CFI0, 4);
 
-	/* configure priority weights */
-	for (int group = 0; group < ARRAY_SIZE(otto_qos_93xx_trust); group++)
-		regmap_write(priv->map, RTL930X_PRI_SEL_TBL_CTRL(group),
-			     otto_qos_93xx_trust_weights(&otto_qos_93xx_trust[group]));
+	otto_qos_set_trust_groups(priv, RTL930X_PRI_SEL_TBL_CTRL(0));
 
 	otto_qos_930x_set_scheduling_queue_weights(priv);
 	otto_qos_930x_set_fc_thresholds(priv);
@@ -983,9 +987,9 @@ static void otto_qos_931x_init(struct otto_dsa_priv *priv)
 	otto_qos_remap_pcp(priv, RTL931X_PRI_SEL_REMAP_IPRI_CFI0, 4);
 
 	/* configure priority weights */
-	for (int group = 0; group < ARRAY_SIZE(otto_qos_93xx_trust); group++) {
+	for (int group = 0; group < ARRAY_SIZE(otto_qos_trust_groups); group++) {
 		regmap_write(priv->map, RTL931X_PRI_SEL_TBL_CTRL(group) + 4,
-			     otto_qos_93xx_trust_weights(&otto_qos_93xx_trust[group]));
+			     otto_qos_trust_weights(&otto_qos_trust_groups[group]));
 		regmap_write(priv->map, RTL931X_PRI_SEL_TBL_CTRL(group), 0);
 	}
 
@@ -1021,8 +1025,8 @@ static void otto_qos_prio_set(struct otto_dsa_priv *priv, int base, int index, u
 static void otto_qos_port_set_group(struct otto_dsa_priv *priv, int port, int group)
 {
 	regmap_update_bits(priv->map, priv->qos->pri_sel_port_tbl_idx + (port / 16) * 4,
-			   RTL93XX_PORT_TBL_IDX_CTRL_IDX_MASK(port),
-			   group << RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port));
+			   OTTO_PORT_TBL_IDX_CTRL_IDX_MASK(port),
+			   group << OTTO_PORT_TBL_IDX_CTRL_IDX_OFFSET(port));
 }
 
 /* The user ports exist before qos_init(): DSA reads the DSCP map and apptrust can be set */
@@ -1134,8 +1138,8 @@ int otto_qos_port_get_apptrust(struct dsa_switch *ds, int port, u8 *sel, int *ns
 		return -EOPNOTSUPP;
 
 	regmap_read(priv->map, priv->qos->pri_sel_port_tbl_idx + (port / 16) * 4, &v);
-	trust = &otto_qos_93xx_trust[(v & RTL93XX_PORT_TBL_IDX_CTRL_IDX_MASK(port)) >>
-				   RTL93XX_PORT_TBL_IDX_CTRL_IDX_OFFSET(port)];
+	trust = &otto_qos_trust_groups[(v & OTTO_PORT_TBL_IDX_CTRL_IDX_MASK(port)) >>
+				       OTTO_PORT_TBL_IDX_CTRL_IDX_OFFSET(port)];
 
 	memcpy(sel, trust->sel, trust->nsel);
 	*nsel = trust->nsel;
@@ -1150,8 +1154,8 @@ int otto_qos_port_set_apptrust(struct dsa_switch *ds, int port, const u8 *sel, i
 	if (!priv->qos->pri_sel_port_tbl_idx)
 		return -EOPNOTSUPP;
 
-	for (int group = 0; group < ARRAY_SIZE(otto_qos_93xx_trust); group++) {
-		const struct otto_qos_trust *trust = &otto_qos_93xx_trust[group];
+	for (int group = 0; group < ARRAY_SIZE(otto_qos_trust_groups); group++) {
+		const struct otto_qos_trust *trust = &otto_qos_trust_groups[group];
 
 		if (nsel != trust->nsel || memcmp(sel, trust->sel, nsel))
 			continue;
