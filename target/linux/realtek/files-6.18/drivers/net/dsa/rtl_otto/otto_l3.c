@@ -241,6 +241,14 @@ static int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ct
 					 ctrl->priv);
 }
 
+/* Note the device the gateway of @r is reached on */
+static void otto_l3_route_dev_set(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+				  struct net_device *dev)
+{
+	r->gw_ifindex = dev->ifindex;
+	r->gw_port = otto_l3_port_dev_find(dev, ctrl);
+}
+
 /* The programmed prefix routes of one address family sit in one dense block of
  * slots: IPv4 from the first row on, IPv6 from the end of the table towards it.
  * A lookup carries the entry type, so a block is only ever matched against its
@@ -1818,8 +1826,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	route->fib_type = info->type;
 	route->nh.fdb.rvid = vlan;
 	route->gw_ipv6 = nh->fib_nh_gw_family == AF_INET6;
-	route->gw_ifindex = ndev->ifindex;
-	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
+	otto_l3_route_dev_set(ctrl, route, ndev);
 	otto_l3_route_hash_gw(ctrl, route);
 
 	if (ctrl->cfg->smac_per_route)
@@ -2341,8 +2348,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route->attr.type = ROUTE_TYPE_IP6UC;
 	route->nh.fdb.rvid = vlan;
 	route->gw_ipv6 = true;
-	route->gw_ifindex = ndev->ifindex;
-	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
+	otto_l3_route_dev_set(ctrl, route, ndev);
 	otto_l3_route_hash_gw(ctrl, route);
 
 	if (ctrl->cfg->smac_per_route)
