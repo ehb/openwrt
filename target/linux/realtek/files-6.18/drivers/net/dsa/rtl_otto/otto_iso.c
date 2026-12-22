@@ -11,8 +11,23 @@
 #include "otto_iso.h"
 #include "otto_l3.h"
 
+#define RTL838X_L2_IGR_P_FLTR			(0x3354)
 #define RTL838X_PORT_ISO_CTRL(port)		(0x4100 + ((port) << 2))
+#define RTL839X_L2_IGR_P_FLTR			(0x3b6c)
 #define RTL839X_PORT_ISO_CTRL(port)		(0x1400 + ((port) << 3))
+#define RTL930X_L2_SRC_P_FLTR			(0x940c)
+#define RTL931X_L2_SRC_P_FLTR			(0xcda4)
+
+/* While the filter of @port is on, the switch takes @port out of the ports a
+ * bridged frame from it leaves through, whether the frame is flooded or not.
+ */
+static void otto_iso_src_port_filter_set(struct otto_dsa_priv *priv, int port, bool enable)
+{
+	u32 bit = BIT(port % 32);
+
+	regmap_write_bits(priv->map, priv->iso->src_port_filter + port / 32 * 4,
+			  bit, enable ? bit : 0);
+}
 
 void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 				 const struct net_device *bridge_dev, bool join)
@@ -24,8 +39,8 @@ void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 	u64 port_mask = BIT_ULL(cpu_dp->index);
 	struct otto_dsa_port *other_p;
 	struct dsa_port *other_dp;
+	bool hairpin, isolated;
 	int other_port;
-	bool isolated;
 
 	dsa_switch_for_each_user_port(other_dp, priv->ds) {
 		other_port = other_dp->index;
@@ -49,6 +64,12 @@ void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 		if (other_p->enable)
 			priv->iso->set(priv, other_port, other_p->pm);
 	}
+
+	/* An isolated port gets nothing back from itself in Linux either */
+	hairpin = join && p->hairpin && !p->isolated;
+	if (hairpin)
+		port_mask |= BIT_ULL(port);
+	otto_iso_src_port_filter_set(priv, port, !hairpin);
 
 	p->pm = port_mask;
 
@@ -288,6 +309,8 @@ static void otto_iso_931x_disable(struct otto_dsa_priv *priv, int source, int de
 }
 
 const struct otto_iso_cfg otto_iso_838x_cfg = {
+	.src_port_filter = RTL838X_L2_IGR_P_FLTR,
+
 	.disable = otto_iso_838x_disable,
 	.enable = otto_iso_838x_enable,
 	.print_matrix = otto_iso_838x_print_matrix,
@@ -295,6 +318,8 @@ const struct otto_iso_cfg otto_iso_838x_cfg = {
 };
 
 const struct otto_iso_cfg otto_iso_839x_cfg = {
+	.src_port_filter = RTL839X_L2_IGR_P_FLTR,
+
 	.disable = otto_iso_839x_disable,
 	.enable = otto_iso_839x_enable,
 	.print_matrix = otto_iso_839x_print_matrix,
@@ -302,6 +327,8 @@ const struct otto_iso_cfg otto_iso_839x_cfg = {
 };
 
 const struct otto_iso_cfg otto_iso_930x_cfg = {
+	.src_port_filter = RTL930X_L2_SRC_P_FLTR,
+
 	.disable = otto_iso_930x_disable,
 	.enable = otto_iso_930x_enable,
 	.print_matrix = otto_iso_930x_print_matrix,
@@ -309,6 +336,8 @@ const struct otto_iso_cfg otto_iso_930x_cfg = {
 };
 
 const struct otto_iso_cfg otto_iso_931x_cfg = {
+	.src_port_filter = RTL931X_L2_SRC_P_FLTR,
+
 	.disable = otto_iso_931x_disable,
 	.enable = otto_iso_931x_enable,
 	.print_matrix = otto_iso_931x_print_matrix,

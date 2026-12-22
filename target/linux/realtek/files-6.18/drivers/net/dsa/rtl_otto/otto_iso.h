@@ -9,6 +9,8 @@ struct net_device;
 struct otto_dsa_priv;
 
 struct otto_iso_cfg {
+	u32 src_port_filter;	/* one bit per port */
+
 	void (*disable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*enable)(struct otto_dsa_priv *priv, int source, int dest);
 	void (*print_matrix)(struct otto_dsa_priv *priv);

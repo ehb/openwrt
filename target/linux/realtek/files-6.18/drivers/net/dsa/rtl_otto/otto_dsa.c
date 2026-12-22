@@ -357,6 +357,12 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 
 	pr_debug("%s %x: %d", __func__, (u32)priv, port);
 
+	/* Only a LAG can have the flag before a port joins, see pre_bridge_flags() */
+	if (brport && br_port_flag_is_set(brport, BR_HAIRPIN_MODE)) {
+		NL_SET_ERR_MSG_MOD(extack, "Hairpin mode is not offloaded on a LAG");
+		return -EOPNOTSUPP;
+	}
+
 	proto = otto_vlan_bridge_proto(priv, bridge.dev, extack);
 	if (proto < 0)
 		return proto;
@@ -370,6 +376,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	}
 
 	/* reset to default flags for new net_bridge_port */
+	priv->ports[port].hairpin = false;
 	priv->ports[port].isolated = false;
 	priv->ports[port].cached_flags = 0;
 	/* DSA hands down neither MAB nor BR_ISOLATED, which a LAG can have before a member joins */
@@ -495,8 +502,9 @@ static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 					  struct switchdev_brport_flags flags,
 					  struct netlink_ext_ack *extack)
 {
+	unsigned long features = BR_HAIRPIN_MODE | BR_ISOLATED | BR_PORT_LOCKED | BR_PORT_MAB |
+				 BR_LEARNING;
 	struct otto_dsa_priv *priv = ds->priv;
-	unsigned long features = BR_ISOLATED | BR_PORT_LOCKED | BR_PORT_MAB | BR_LEARNING;
 
 	pr_debug("%s: %d %lX\n", __func__, port, flags.val);
 
@@ -508,6 +516,13 @@ static int otto_dsa_port_pre_bridge_flags(struct dsa_switch *ds, int port,
 		features |= BR_BCAST_FLOOD;
 	if (flags.mask & ~(features))
 		return -EINVAL;
+
+	/* How the switch filters a frame that came in on a LAG is not documented */
+	if ((flags.mask & flags.val & BR_HAIRPIN_MODE) &&
+	    dsa_port_lag_dev_get(dsa_to_port(ds, port))) {
+		NL_SET_ERR_MSG_MOD(extack, "Hairpin mode is not offloaded on a LAG");
+		return -EINVAL;
+	}
 
 	return 0;
 }
@@ -578,14 +593,14 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 	if ((flags.mask & BR_BCAST_FLOOD) && priv->l2->enable_bcast_flood)
 		priv->l2->enable_bcast_flood(priv, port, !!(cached_flags & BR_BCAST_FLOOD));
 
-	if (flags.mask & BR_ISOLATED) {
+	if (flags.mask & (BR_HAIRPIN_MODE | BR_ISOLATED)) {
 		struct net_device *bridge_dev = dsa_port_bridge_dev_get(dp);
-
-		priv->ports[port].isolated = !!(cached_flags & BR_ISOLATED);
 
 		if (cached_flags & BR_ISOLATED)
 			otto_tc_redirects_update(priv, BIT_ULL(port));
 		mutex_lock(&priv->reg_mutex);
+		priv->ports[port].hairpin = !!(cached_flags & BR_HAIRPIN_MODE);
+		priv->ports[port].isolated = !!(cached_flags & BR_ISOLATED);
 		otto_iso_update_port_member(priv, port, bridge_dev, true);
 		mutex_unlock(&priv->reg_mutex);
 		otto_tc_redirects_update(priv, 0);

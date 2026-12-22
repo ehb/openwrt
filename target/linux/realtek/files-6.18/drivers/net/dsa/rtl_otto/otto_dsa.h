@@ -116,6 +116,7 @@ struct psample_group;
 struct otto_dsa_port {
 	bool enable:1;
 	bool phy:1;
+	bool hairpin:1;
 	bool isolated:1;
 	bool qinq:1;
 	bool bridged:1;
