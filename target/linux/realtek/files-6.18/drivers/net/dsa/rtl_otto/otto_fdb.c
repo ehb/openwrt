@@ -537,36 +537,26 @@ static int otto_fdb_add_failed(struct otto_dsa_priv *priv, int port, const unsig
 	return otto_fdb_missing_add(priv, ether_addr_to_u64(addr), db->dp->index);
 }
 
-int otto_fdb_port_add(struct dsa_switch *ds, int port,
-		      const unsigned char *addr, u16 vid,
-		      const struct dsa_db db)
+/* A static entry on @port, or on LAG @lag_group unless that is negative. RTL83xx
+ * names a member of the LAG, @port, which stands for all of them.
+ */
+static int otto_fdb_static_add(struct otto_dsa_priv *priv, int port, int lag_group,
+			       u64 mac, u16 hw_vid)
 {
-	u64 seed, mac = ether_addr_to_u64(addr);
-	struct otto_dsa_priv *priv = ds->priv;
-	struct otto_l2_hold *h;
+	u64 seed = priv->l2->hash_seed(mac, hw_vid);
 	struct otto_l2_entry e = {};
-	int idx, lag_group;
-	bool use_trunk;
-	u16 hw_vid;
+	struct otto_l2_hold *h;
+	int idx;
 
-	guard(mutex)(&priv->reg_mutex);
+	lockdep_assert_held(&priv->reg_mutex);
 
-	lag_group = otto_lag_find_group_from_port(priv, port);
-	use_trunk = lag_group >= 0 && priv->lag->prepare_fdb;
-	if (!use_trunk && (priv->lag_non_primary & BIT_ULL(port))) {
-		pr_debug("%s: ignoring non-primary LAG port %d\n", __func__, port);
-		return 0;
-	}
-
-	hw_vid = otto_vlan_db_vid(priv, &db, vid);
-	seed = priv->l2->hash_seed(mac, hw_vid);
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
-		return otto_fdb_add_failed(priv, port, addr, vid, &db, idx);
+		return idx;
 
 	h = otto_fdb_hold_claim(priv, idx, seed);
 	if (IS_ERR(h))
-		return otto_fdb_add_failed(priv, port, addr, vid, &db, PTR_ERR(h));
+		return PTR_ERR(h);
 	h->fdb = true;
 
 	/* Routes forwarding through this entry to another port would follow it
@@ -578,15 +568,70 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		otto_l3_port_changed(priv, e.port);
 
 	otto_fdb_uc_entry_setup(&e, port, hw_vid, mac);
-	if (use_trunk)
+	if (lag_group >= 0 && priv->lag->prepare_fdb)
 		priv->lag->prepare_fdb(&e, lag_group);
 
 	otto_l2_write(priv, idx, &e);
+
+	return 0;
+}
+
+int otto_fdb_port_add(struct dsa_switch *ds, int port,
+		      const unsigned char *addr, u16 vid,
+		      const struct dsa_db db)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	u64 mac = ether_addr_to_u64(addr);
+	int err;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	err = otto_fdb_static_add(priv, port, -1, mac, otto_vlan_db_vid(priv, &db, vid));
+	if (err)
+		return otto_fdb_add_failed(priv, port, addr, vid, &db, err);
 
 	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
 		otto_fdb_missing_del(priv, mac, U64_MAX);
 
 	return 0;
+}
+
+int otto_fdb_lag_add(struct dsa_switch *ds, struct dsa_lag lag,
+		     const unsigned char *addr, u16 vid,
+		     const struct dsa_db db)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	int group = lag.id - 1;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	return otto_fdb_static_add(priv, priv->lag_primary[group], group,
+				   ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
+}
+
+/* The static entries of a LAG on RTL83xx name member @old, which stops
+ * transmitting or leaves. Frames to it would be lost: have them name @new.
+ */
+void otto_fdb_lag_primary_move(struct otto_dsa_priv *priv, int old, int new)
+{
+	struct otto_l2_hold *h;
+	unsigned long row;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	xa_for_each(&priv->l2_holds, row, h) {
+		struct otto_l2_entry e = {};
+
+		if (!h->fdb || !otto_l2_holds(priv, h->row, h->seed, &e) ||
+		    !e.is_static || e.is_trunk || e.port != old)
+			continue;
+
+		if (e.next_hop && h->routes)
+			otto_l3_port_changed(priv, old);
+
+		e.port = new;
+		otto_l2_write(priv, h->row, &e);
+	}
 }
 
 static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold *h)
@@ -619,13 +664,26 @@ static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold 
 	otto_fdb_hold_put(priv, h);
 }
 
+static void otto_fdb_static_del(struct otto_dsa_priv *priv, u64 mac, u16 hw_vid)
+{
+	struct otto_l2_hold *h;
+
+	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(mac, hw_vid));
+	if (!h)
+		return;
+	h->fdb = false;
+
+	if (h->vlan_mac_vid)
+		otto_fdb_vlan_macs_changed(priv);
+	otto_fdb_static_put(priv, h);
+}
+
 int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
 {
-	u64 seed, mac = ether_addr_to_u64(addr);
 	struct otto_dsa_priv *priv = ds->priv;
-	struct otto_l2_hold *h;
+	u64 mac = ether_addr_to_u64(addr);
 
 	pr_debug("In %s, mac %llx, vid: %d\n", __func__, mac, vid);
 
@@ -637,15 +695,20 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	if (otto_fdb_host_still_held(ds, port, addr, vid, db))
 		return 0;
 
-	seed = priv->l2->hash_seed(mac, otto_vlan_db_vid(priv, &db, vid));
-	h = otto_fdb_hold_lookup(priv, seed);
-	if (!h)
-		return 0;
-	h->fdb = false;
+	otto_fdb_static_del(priv, mac, otto_vlan_db_vid(priv, &db, vid));
 
-	if (h->vlan_mac_vid)
-		otto_fdb_vlan_macs_changed(priv);
-	otto_fdb_static_put(priv, h);
+	return 0;
+}
+
+int otto_fdb_lag_del(struct dsa_switch *ds, struct dsa_lag lag,
+		     const unsigned char *addr, u16 vid,
+		     const struct dsa_db db)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	otto_fdb_static_del(priv, ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
 
 	return 0;
 }

@@ -13,6 +13,13 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 int otto_fdb_port_del(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db);
+int otto_fdb_lag_add(struct dsa_switch *ds, struct dsa_lag lag,
+		     const unsigned char *addr, u16 vid,
+		     const struct dsa_db db);
+int otto_fdb_lag_del(struct dsa_switch *ds, struct dsa_lag lag,
+		     const unsigned char *addr, u16 vid,
+		     const struct dsa_db db);
+void otto_fdb_lag_primary_move(struct otto_dsa_priv *priv, int old, int new);
 int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		       dsa_fdb_dump_cb_t *cb, void *data);
 int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,

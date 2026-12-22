@@ -636,6 +636,8 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.port_fdb_add		= otto_fdb_port_add,
 	.port_fdb_del		= otto_fdb_port_del,
 	.port_fdb_dump		= otto_fdb_port_dump,
+	.lag_fdb_add		= otto_fdb_lag_add,
+	.lag_fdb_del		= otto_fdb_lag_del,
 
 	.port_mdb_add		= otto_fdb_port_mdb_add,
 	.port_mdb_del		= otto_fdb_port_mdb_del,
@@ -710,6 +712,8 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.port_fdb_add		= otto_fdb_port_add,
 	.port_fdb_del		= otto_fdb_port_del,
 	.port_fdb_dump		= otto_fdb_port_dump,
+	.lag_fdb_add		= otto_fdb_lag_add,
+	.lag_fdb_del		= otto_fdb_lag_del,
 
 	.port_mdb_add		= otto_fdb_port_mdb_add,
 	.port_mdb_del		= otto_fdb_port_mdb_del,

@@ -280,7 +280,8 @@ static void otto_lag_mc_del_forget(struct otto_dsa_priv *priv, int port)
  * to the trunk only while that port is a transmitting member of the trunk,
  * and, as measured on RTL8380M, only if it is the lowest one of them. Keep
  * the lowest transmitting member as the primary one and move the port bit of
- * the multicast groups along. Caller must hold priv->reg_mutex.
+ * the multicast groups and the static entries along. Caller must hold
+ * priv->reg_mutex.
  */
 static void otto_lag_primary_update(struct otto_dsa_priv *priv, int group)
 {
@@ -304,6 +305,7 @@ static void otto_lag_primary_update(struct otto_dsa_priv *priv, int group)
 		return;
 
 	otto_lag_mc_primary_move(priv, old, new);
+	otto_fdb_lag_primary_move(priv, old, new);
 	priv->lag_primary[group] = new;
 	priv->lag_non_primary |= BIT_ULL(old);
 	priv->lag_non_primary &= ~BIT_ULL(new);
@@ -528,6 +530,7 @@ int otto_lag_port_leave(struct dsa_switch *ds, int port, struct dsa_lag lag)
 			 */
 			otto_lag_mc_primary_move(priv, port,
 						 priv->lag_primary[group]);
+			otto_fdb_lag_primary_move(priv, port, priv->lag_primary[group]);
 		}
 	}
 	otto_lag_mc_del_forget(priv, port);
