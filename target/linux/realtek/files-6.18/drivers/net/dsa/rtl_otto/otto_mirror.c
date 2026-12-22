@@ -265,8 +265,15 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 	if (!priv->mirror->get_config)
 		return -EOPNOTSUPP;
 
+	guard(mutex)(&priv->tc_flow_lock);
+
 	pm_offset = (priv->r->cpu_port >= 32 && port < 32) ? 4 : 0;
 	scoped_guard(mutex, &priv->reg_mutex) {
+		if (ingress && priv->ports[port].tc_rules) {
+			NL_SET_ERR_MSG_MOD(extack, "the port has flower rules");
+			return -EBUSY;
+		}
+
 		if (ingress && priv->ports[port].sample_cookie) {
 			NL_SET_ERR_MSG_MOD(extack, "the port samples its frames");
 			return -EBUSY;

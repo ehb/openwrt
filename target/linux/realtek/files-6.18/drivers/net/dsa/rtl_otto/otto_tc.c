@@ -1481,6 +1481,12 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_unlock;
 	}
 
+	if (p->ingress_mirrors && !otto_tc_rule_is_nft(flow_cls_offload_flow_rule(f))) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "the port mirrors all frames");
+		err = -EBUSY;
+		goto out_unlock;
+	}
+
 	may_match_bcast = otto_tc_flower_may_match_bcast(f);
 	if (may_match_bcast && p->storm_bcast) {
 		NL_SET_ERR_MSG_MOD(f->common.extack, "the port polices broadcast frames");
@@ -1555,9 +1561,11 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	if (flow->may_match_bcast)
 		p->pie_bcast++;
 	dev_dbg(priv->dev, "using PIE rule counter %d\n", flow->rule.packet_cntr);
-	priv->ports[ingress_port].pie_rules++;
+	p->pie_rules++;
 	if (flow->rule.spn_m)
 		p->pie_spn_rules++;
+	if (flow->mask)
+		p->tc_rules++;
 
 	mutex_unlock(&priv->tc_flow_lock);
 	return 0;
@@ -1615,6 +1623,8 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv, int port,
 		priv->ports[flow->port].pie_rules--;
 		if (flow->rule.spn_m)
 			priv->ports[flow->port].pie_spn_rules--;
+		if (flow->mask)
+			priv->ports[flow->port].tc_rules--;
 		if (flow->may_match_bcast)
 			priv->ports[flow->port].pie_bcast--;
 		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);

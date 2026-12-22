@@ -137,6 +137,7 @@ struct otto_dsa_port {
 	u8 sample_user_cookie_len;
 	u16 pie_rules;
 	u16 pie_spn_rules;	/* those that cannot tell LAG members apart */
+	u16 tc_rules;	/* those of pie_rules that come from tc, not from nft */
 	u16 pie_bcast;
 	u8 ingress_mirrors;
 	u32 ets_handle;
