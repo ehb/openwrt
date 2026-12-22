@@ -268,6 +268,19 @@ static bool otto_fdb_is_user_port(struct otto_dsa_priv *priv, int port)
 	return dp && dsa_port_is_user(dp);
 }
 
+/* The port @e sends to. An entry of RTL93xx for a LAG has the number of the LAG
+ * instead, and its primary member stands for it.
+ */
+static int otto_fdb_entry_port(struct otto_dsa_priv *priv, const struct otto_l2_entry *e)
+{
+	int port = e->port;
+
+	if (e->is_trunk)
+		port = e->trunk < MAX_LAGS ? priv->lag_primary[e->trunk] : -1;
+
+	return port < 0 ? priv->r->port_ignore : port;
+}
+
 static bool otto_fdb_port_alone(struct otto_dsa_priv *priv, int port)
 {
 	return otto_fdb_is_user_port(priv, port) &&
@@ -382,7 +395,7 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh
 		otto_l2_write(priv, idx, &e);
 	}
 
-	nh->port = e.port;
+	nh->port = otto_fdb_entry_port(priv, &e);
 	nh->rvid = e.rvid;
 	nh->dev_id = e.stack_dev;
 	/* If the entry is already a valid next hop entry, don't change it, but
@@ -417,7 +430,7 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_fdb_nextho
 
 	return otto_fdb_nexthop_hold(priv, nh) &&
 	       otto_l2_holds(priv, nh->l2_id, nh->l2_seed, &e) &&
-	       e.next_hop && e.port == nh->port;
+	       e.next_hop && otto_fdb_entry_port(priv, &e) == nh->port;
 }
 
 /* Whether a route that waits for the L2 entry of the gateway @nh names can take it
