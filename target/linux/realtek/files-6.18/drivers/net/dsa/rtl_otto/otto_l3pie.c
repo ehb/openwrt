@@ -1037,6 +1037,12 @@ static void otto_l3pie_gate_fill(struct otto_dsa_priv *priv, const struct otto_p
 	otto_l3pie_gate_match(r, pr);
 	pr->itag = r->key & VLAN_VID_MASK;
 	pr->itag_m = VLAN_VID_MASK;
+	/* A VID of the pool stands for the PVID, so let only untagged frames through. The
+	 * ingress filter takes its tag as well, and those with a priority tag are in it, too:
+	 * they trap.
+	 */
+	if (pr->itag >= OTTO_VLAN_RSV_START && !(r->key & OTTO_L3PIE_GATE_TAGGED))
+		pr->mask.itag_exist = true;
 }
 
 static void otto_l3pie_gate_trap_fill(struct otto_dsa_priv *priv,
@@ -1051,6 +1057,18 @@ static void otto_l3pie_gate_allow(struct otto_l3_ctrl *ctrl, int port, u32 key)
 	if (otto_pie_set_want(&ctrl->gate, key, 0, BIT_ULL(port)))
 		dev_warn_once(ctrl->dev,
 			      "tag gate full, more VLANs on the switch's ports go through the CPU\n");
+}
+
+/* Let VLAN @vid of a bridge with VLAN filtering through. Where the switch keeps
+ * it in another VID, the PVID of its ports, untagged frames have that one.
+ */
+static void otto_l3pie_gate_allow_vlan(struct otto_l3_ctrl *ctrl, struct dsa_port *dp, u16 vid)
+{
+	u16 hw_vid = otto_vlan_bridge_vid(ctrl->priv, dsa_port_bridge_num_get(dp), vid);
+
+	otto_l3pie_gate_allow(ctrl, dp->index, vid);
+	if (hw_vid != vid)
+		otto_l3pie_gate_allow(ctrl, dp->index, hw_vid);
 }
 
 /* Whether frames in @vid reach Linux on a bridge with VLAN filtering: the
@@ -1108,7 +1126,7 @@ static u64 otto_l3pie_gate_collect(struct otto_l3_ctrl *ctrl)
 			tagged = false;
 			if (!br_vlan_get_pvid_rcu(dev, &pvid) && pvid &&
 			    otto_l3pie_bridge_accepts_vid(dev, pvid, false))
-				otto_l3pie_gate_allow(ctrl, dp->index, pvid);
+				otto_l3pie_gate_allow_vlan(ctrl, dp, pvid);
 		} else {
 			tag_ports |= BIT_ULL(dp->index);
 			upper = netdev_master_upper_dev_get_rcu(dev);
@@ -1128,7 +1146,7 @@ static u64 otto_l3pie_gate_collect(struct otto_l3_ctrl *ctrl)
 				otto_l3pie_gate_allow(ctrl, dp->index,
 						      vid | OTTO_L3PIE_GATE_TAGGED);
 			else if (otto_l3pie_bridge_accepts_vid(dev, vid, true))
-				otto_l3pie_gate_allow(ctrl, dp->index, vid);
+				otto_l3pie_gate_allow_vlan(ctrl, dp, vid);
 		}
 	}
 	rcu_read_unlock();

@@ -456,6 +456,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
 		priv->ports[port].bridged = true;
 	priv->ports[port].bridge_dev = bridge.dev;
+	priv->ports[port].bridge_num = bridge.num;
 	priv->ports[port].ageing_off = !br_get_ageing_time(bridge.dev);
 	otto_fdb_port_nexthops_unpin(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
@@ -501,6 +502,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 	scoped_guard(spinlock_bh, &priv->uc_lm_lock)
 		priv->ports[port].bridged = false;
 	priv->ports[port].bridge_dev = NULL;
+	priv->ports[port].bridge_num = 0;
 	priv->ports[port].ageing_off = false;
 	otto_l3_port_changed(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
@@ -551,6 +553,14 @@ static int otto_dsa_port_vlan_protocol(struct dsa_switch *ds, int port, u16 prot
 	return -EINVAL;
 }
 
+/* VLANs of a bridge, or the VIDs they are in, have changed */
+void otto_dsa_vlans_changed(struct otto_dsa_priv *priv)
+{
+	otto_l3_bridge_changed(priv);
+	otto_l3_isolation_changed(priv);
+	otto_fdb_vlan_macs_changed(priv);
+}
+
 /* Queue a recheck for the old port before FDB replaces the entry. */
 void otto_dsa_fdb_port_changed(struct otto_dsa_priv *priv, int old_port)
 				__must_hold(&priv->reg_mutex)
@@ -567,26 +577,33 @@ void otto_dsa_lag_member_removed(struct otto_dsa_priv *priv, int port)
 	otto_l3_port_changed(priv, port);
 }
 
-/* Drop the learnt entries of @port, in VLAN @vid, or in all of them for -1 */
-int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid)
+/* Drop the learnt entries of @port, in VID @vid, or in all of them for -1 */
+int otto_dsa_fast_age_locked(struct otto_dsa_priv *priv, int port, int vid)
 {
 	int err, group;
+
+	lockdep_assert_held(&priv->reg_mutex);
 
 	if (!priv->l2->fast_age)
 		return -EOPNOTSUPP;
 
-	scoped_guard(mutex, &priv->reg_mutex) {
-		err = priv->l2->fast_age(priv, port, vid);
+	err = priv->l2->fast_age(priv, port, vid);
 
-		/* RTL93xx learns what is behind a LAG on the LAG, not on its ports */
-		group = otto_lag_find_group_from_port(priv, port);
-		if (!err && group >= 0 && priv->lag->prepare_fdb)
-			err = priv->l2->fast_age(priv, OTTO_L2_93XX_TRUNK(group), vid);
-	}
+	/* RTL93xx learns what is behind a LAG on the LAG, not on its ports */
+	group = otto_lag_find_group_from_port(priv, port);
+	if (!err && group >= 0 && priv->lag->prepare_fdb)
+		err = priv->l2->fast_age(priv, OTTO_L2_93XX_TRUNK(group), vid);
 
 	otto_l3_fast_aged(priv);
 
 	return err;
+}
+
+int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid)
+{
+	guard(mutex)(&priv->reg_mutex);
+
+	return otto_dsa_fast_age_locked(priv, port, vid);
 }
 
 void rtldsa_port_fast_age(struct dsa_switch *ds, int port)
@@ -716,9 +733,7 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 	if (err)
 		return err;
 
-	otto_l3_bridge_changed(priv);
-	otto_l3_isolation_changed(priv);
-	otto_fdb_vlan_macs_changed(priv);
+	otto_dsa_vlans_changed(priv);
 	otto_tc_redirects_update(priv, 0);
 
 	return 0;
@@ -1174,9 +1189,9 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->ds->dev = dev;
 	priv->ds->priv = priv;
 	/* VLAN-unaware bridges have an FDB of their own each, in their reserved VID.
-	 * VLAN-aware bridges do not: the switch looks addresses up by VID and MAC,
-	 * so those with the same VID share its entries. An address that shows up in
-	 * two of them is found behind the port it was last seen on, and port
+	 * VLAN-aware bridges with the same VLAN are kept apart in it as far as
+	 * otto_vlan_settle() can. In a VLAN they still share, an address that shows
+	 * up in two of them is found behind the port it was last seen on, and port
 	 * isolation drops the frames the other bridge has for it.
 	 */
 	priv->ds->fdb_isolation = true;
