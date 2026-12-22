@@ -321,11 +321,21 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		flow->rule.otag_exist_m = true;
 	}
 
+	flow_rule_match_control(rule, &control);
+	/* Of the fragments the PIE only knows those after the first */
+	if (control.mask->flags == (FLOW_DIS_IS_FRAGMENT | FLOW_DIS_FIRST_FRAG) &&
+	    control.key->flags == FLOW_DIS_IS_FRAGMENT) {
+		flow->rule.not_first_frag = true;
+		flow->rule.not_first_frag_m = true;
+	} else if (control.mask->flags) {
+		NL_SET_ERR_MSG_MOD(extack, "of ip_flags only frag/nofirstfrag can be matched");
+		return -EOPNOTSUPP;
+	}
+
 	/* cls_flower keeps IPv4 and IPv6 addresses in one union, so an IPv4
 	 * rule shows the IPv6 key in use too: the address type tells which
 	 * one the rule holds, the key whether it matches on it at all.
 	 */
-	flow_rule_match_control(rule, &control);
 	if (control.key->addr_type == FLOW_DISSECTOR_KEY_IPV4_ADDRS &&
 	    flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_IPV4_ADDRS)) {
 		struct flow_match_ipv4_addrs match;
@@ -417,6 +427,13 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 	if (flow->rule.not_first_frag_m && !flow->rule.not_first_frag && !l4_not_zero &&
 	    !otto_tc_rule_is_nft(rule)) {
 		NL_SET_ERR_MSG_MOD(extack, "for tc a match on 0 includes all IP fragments");
+		return -EOPNOTSUPP;
+	}
+
+	if (flow->rule.not_first_frag &&
+	    (flow->rule.sport_m || flow->rule.dport_m || flow->rule.field_range_check_m ||
+	     flow->rule.tcp_info_m)) {
+		NL_SET_ERR_MSG_MOD(extack, "later fragments have no ports or TCP flags");
 		return -EOPNOTSUPP;
 	}
 
@@ -692,9 +709,6 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	int i, err, port;
 
 	dev_dbg(priv->dev, "adding flower rule\n");
-
-	if (flow_rule_match_has_control_flags(rule, f->common.extack))
-		return -EOPNOTSUPP;
 
 	if (!flow_action_hw_stats_check(&rule->action, f->common.extack,
 					FLOW_ACTION_HW_STATS_IMMEDIATE_BIT))
