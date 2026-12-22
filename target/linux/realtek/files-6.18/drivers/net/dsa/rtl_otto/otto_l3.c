@@ -1511,6 +1511,14 @@ static int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ct
 					 ctrl->priv);
 }
 
+/* Note the device the gateway of @r is reached on */
+static void otto_l3_route_dev_set(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+				  struct net_device *dev)
+{
+	r->gw_ifindex = dev->ifindex;
+	r->gw_port = otto_l3_port_dev_find(dev, ctrl);
+}
+
 /* On the RTL93xx, an L3 termination endpoint MAC address on which the router waits
  * for packets to be routed needs to be allocated.
  */
@@ -4630,8 +4638,7 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	route->dscp = info->dscp;
 	route->fib_type = info->type;
 	route->nh.rvid = vlan;
-	route->gw_ifindex = ndev->ifindex;
-	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
+	otto_l3_route_dev_set(ctrl, route, ndev);
 
 	if (ctrl->cfg->smac_per_route) {
 		route->switch_mac = ether_addr_to_u64(ndev->dev_addr);
@@ -5226,8 +5233,7 @@ static int otto_l3_fib_add_v6(struct otto_l3_ctrl *ctrl, struct fib6_entry_notif
 	route->tb_id = rt->fib6_table->tb6_id;
 	route->attr.type = ROUTE_TYPE_IP6UC;
 	route->nh.rvid = vlan;
-	route->gw_ifindex = ndev->ifindex;
-	route->gw_port = otto_l3_port_dev_find(ndev, ctrl);
+	otto_l3_route_dev_set(ctrl, route, ndev);
 
 	if (ctrl->cfg->smac_per_route) {
 		route->switch_mac = ether_addr_to_u64(ndev->dev_addr);
