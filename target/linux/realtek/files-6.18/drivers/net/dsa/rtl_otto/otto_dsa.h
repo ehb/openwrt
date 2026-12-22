@@ -28,6 +28,7 @@
 #include "otto_pie.h"
 #include "otto_qos.h"
 #include "otto_rma.h"
+#include "otto_sb.h"
 #include "otto_stats.h"
 #include "otto_storm.h"
 #include "otto_stp.h"
@@ -150,6 +151,7 @@ struct otto_dsa_port {
 	struct otto_dsa_ets ets_prev;
 	struct otto_dsa_red_cfg red_cfg[MAX_PRIOS];
 	struct otto_dsa_queue queues[MAX_PRIOS];
+	u16 sb_max[OTTO_SB_COUNTS];	/* highest occupancy, in pages */
 	unsigned long cached_flags;
 	bool ageing_off;	/* its bridge has an ageing time of 0 */
 	u64 pm;
@@ -373,6 +375,7 @@ struct otto_dsa_cfg {
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;
 	const struct otto_rma_cfg *rma;
+	const struct otto_sb_cfg *sb;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
@@ -409,6 +412,7 @@ struct otto_dsa_priv {
 	const struct otto_pie_cfg *pie;
 	const struct otto_qos_cfg *qos;
 	const struct otto_rma_cfg *rma;
+	const struct otto_sb_cfg *sb;
 	const struct otto_stats_cfg *stats;
 	const struct otto_storm_cfg *storm;
 	const struct otto_stp_cfg *stp;
