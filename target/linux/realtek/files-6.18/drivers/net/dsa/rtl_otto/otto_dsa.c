@@ -274,7 +274,7 @@ static int otto_dsa_port_enable(struct dsa_switch *ds, int port, struct phy_devi
 	otto_iso_cpu_port_sync(priv);
 
 	/* add all other ports in the same bridge to switch mask of port */
-	priv->iso->set(priv, port, priv->ports[port].pm);
+	otto_iso_port_set(priv, port);
 	otto_l3_isolation_changed(priv);
 
 	return 0;
@@ -504,6 +504,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 		priv->ports[port].bridged = false;
 	priv->ports[port].bridge_dev = NULL;
 	priv->ports[port].bridge_num = 0;
+	otto_iso_port_set(priv, port);
 	priv->ports[port].ageing_off = false;
 	otto_l3_port_changed(priv, port);
 	otto_vlan_port_commit_pvid(priv, port);
@@ -560,6 +561,11 @@ void otto_dsa_vlans_changed(struct otto_dsa_priv *priv)
 	otto_l3_bridge_changed(priv);
 	otto_l3_isolation_changed(priv);
 	otto_fdb_vlan_macs_changed(priv);
+}
+
+void otto_dsa_isolation_changed(struct otto_dsa_priv *priv)
+{
+	otto_l3_isolation_changed(priv);
 }
 
 /* Queue a recheck for the old port before FDB replaces the entry. */

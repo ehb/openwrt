@@ -9,6 +9,7 @@
 #include <net/dsa.h>
 
 #include "otto_fdb.h"
+#include "otto_iso.h"
 #include "otto_lag.h"
 #include "otto_dsa.h"
 #include "otto_stp.h"
@@ -483,10 +484,15 @@ out:
 	mutex_unlock(&priv->tc_flow_lock);
 
 	/* A new member may not transmit yet, so it is blocked in the CIST and
-	 * every MSTI from the start, see otto_stp_port_slot_state_set()
+	 * every MSTI from the start, see otto_stp_port_slot_state_set(). Only then
+	 * it may reach the other members, or it would flood to them.
 	 */
-	if (!err && dp)
+	if (!err && dp) {
 		otto_stp_port_state_set(ds, port, dp->stp_state);
+
+		scoped_guard(mutex, &priv->reg_mutex)
+			otto_iso_lag_changed(priv, priv->lags_port_members[group]);
+	}
 
 	return err;
 }
@@ -513,6 +519,7 @@ int otto_lag_port_leave(struct dsa_switch *ds, int port, struct dsa_lag lag)
 
 	priv->lagmembers &= ~BIT_ULL(port);
 	priv->lag_non_primary &= ~BIT_ULL(port);
+	otto_iso_lag_changed(priv, priv->lags_port_members[group] | BIT_ULL(port));
 	otto_dsa_lag_member_removed(priv, port);
 	pr_debug("lag_members = %llX\n", priv->lagmembers);
 
