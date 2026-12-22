@@ -525,8 +525,8 @@ static void otto_pie_838x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 			data_m = pr->dport_m;
 			break;
 		case RTL838X_TEMPLATE_FIELD_ICMP_IGMP:
-			data = pr->icmp_igmp;
-			data_m = pr->icmp_igmp_m;
+			data = pr->icmp_igmp | pr->tcp_info;
+			data_m = pr->icmp_igmp_m | pr->tcp_info_m;
 			break;
 		default:
 			pr_debug("%s: unknown field %d\n", __func__, field_type);
@@ -1127,6 +1127,9 @@ static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
 	if (pr->itag_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ITAG))
 		return -1;
 
+	if (pr->tcp_info_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ICMP_IGMP))
+		return -1;
+
 	if (pr->tos_proto_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_IP_TOS_PROTO))
 		return -1;
 
@@ -1581,8 +1584,8 @@ static void otto_pie_839x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 			data_m = pr->dport_m;
 			break;
 		case RTL839X_TEMPLATE_FIELD_ICMP_IGMP:
-			data = pr->icmp_igmp;
-			data_m = pr->icmp_igmp_m;
+			data = pr->icmp_igmp | pr->tcp_info;
+			data_m = pr->icmp_igmp_m | pr->tcp_info_m;
 			break;
 		default:
 			pr_debug("%s: unknown field %d\n", __func__, field_type);
@@ -2039,6 +2042,9 @@ static int otto_pie_839x_verify_template(struct pie_rule *pr, int t)
 		return -1;
 
 	if (pr->itag_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ITAG))
+		return -1;
+
+	if (pr->tcp_info_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_ICMP_IGMP))
 		return -1;
 
 	if (pr->tos_proto_m && !otto_pie_839x_templ_has(t, RTL839X_TEMPLATE_FIELD_IP_TOS_PROTO))
@@ -2682,6 +2688,9 @@ static int otto_pie_930x_verify_template(struct pie_rule *pr, int t)
 		return -1;
 
 	if (pr->itag_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_VLAN))
+		return -1;
+
+	if (pr->tcp_info_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_TCP_INFO))
 		return -1;
 
 	if (pr->tos_proto_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_IP_TOS_PROTO))
@@ -3333,6 +3342,9 @@ static int otto_pie_931x_verify_template(struct pie_rule *pr, int t)
 		return -1;
 
 	if (pr->itag_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_VLAN))
+		return -1;
+
+	if (pr->tcp_info_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_TCP_INFO))
 		return -1;
 
 	if (pr->tos_proto_m && !otto_pie_931x_templ_has(t, RTL931X_TEMPLATE_FIELD_IP_TOS_PROTO))

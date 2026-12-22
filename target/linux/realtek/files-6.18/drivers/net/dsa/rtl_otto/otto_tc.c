@@ -140,6 +140,7 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			 BIT_ULL(FLOW_DISSECTOR_KEY_BASIC) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_META) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_TCP) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
@@ -335,6 +336,21 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			flow->rule.tos_proto |= (u16)match.key->tos << 8;
 			flow->rule.tos_proto_m |= (u16)match.mask->tos << 8;
 		}
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_TCP)) {
+		struct flow_match_tcp match;
+
+		dev_dbg(priv->dev, "match TCP\n");
+		flow_rule_match_tcp(rule, &match);
+		if (match.mask->flags & ~htons(0xff)) {
+			NL_SET_ERR_MSG_MOD(extack, "only the lower eight TCP flags can be matched");
+			return -EOPNOTSUPP;
+		}
+		flow->rule.tcp_info = be16_to_cpu(match.key->flags);
+		flow->rule.tcp_info_m = be16_to_cpu(match.mask->flags);
+		flow->rule.not_first_frag_m = true;
+		l4_not_zero |= !!match.key->flags;
 	}
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
