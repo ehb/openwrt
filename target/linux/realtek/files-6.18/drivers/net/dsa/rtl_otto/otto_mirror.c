@@ -29,6 +29,9 @@ static int otto_mirror_838x_get_config(struct otto_mirror_config *config, int gr
 	/* Enable mirroring to port across VLANs */
 	config->val |= BIT(11);
 
+	/* A PIE rule picks the frames alone, whatever the port masks hold */
+	config->val |= BIT(18);
+
 	return 0;
 }
 
@@ -93,6 +96,7 @@ static int otto_mirror_931x_get_config(struct otto_mirror_config *config, int gr
 
 const struct otto_mirror_cfg otto_mirror_838x_cfg = {
 	.get_config = otto_mirror_838x_get_config,
+	.pie_group = true,
 };
 
 const struct otto_mirror_cfg otto_mirror_839x_cfg = {
