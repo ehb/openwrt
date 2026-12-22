@@ -91,7 +91,6 @@
 #include <linux/if_vlan.h>
 #include <linux/inet.h>
 #include <linux/inetdevice.h>
-#include <linux/net.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
@@ -103,7 +102,6 @@
 #include <net/ndisc.h>
 #include <net/netevent.h>
 #include <net/nexthop.h>
-#include <net/sock.h>
 #include <net/switchdev.h>
 #include <uapi/linux/rtnetlink.h>
 
@@ -5520,33 +5518,12 @@ static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
 	otto_l3_sysctl_set(ctrl, AF_INET6, v6_dev, v6_why);
 }
 
-#define OTTO_L3_NETCONF_BUDGET	1024	/* receives per run of fwd_work */
-
 static void otto_l3_fwd_work_do(struct work_struct *work)
 {
 	struct otto_l3_ctrl *ctrl = container_of(work, struct otto_l3_ctrl, fwd_work);
-	struct kvec vec;
-	struct msghdr msg;
-	char buf[NLMSG_HDRLEN];
 	bool vrf_ingress;
-	int err, i;
 
-	/* Only that something changed matters, not what. Empty the queue before
-	 * looking, so a change after the look queues the work again; the
-	 * receive also clears the congestion that an overflow left behind.
-	 */
-	for (i = 0; i < OTTO_L3_NETCONF_BUDGET; i++) {
-		memset(&msg, 0, sizeof(msg));
-		vec.iov_base = buf;
-		vec.iov_len = sizeof(buf);
-		err = kernel_recvmsg(ctrl->netconf_sock, &msg, &vec, 1, sizeof(buf),
-				     MSG_DONTWAIT | MSG_TRUNC);
-		if (err < 0 && err != -ENOBUFS)
-			break;
-	}
-	/* Messages left behind would keep a congested socket refusing new ones */
-	if (i == OTTO_L3_NETCONF_BUDGET)
-		queue_work(ctrl->priv->wq, &ctrl->fwd_work);
+	otto_netlink_drain(&ctrl->netconf);
 
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
@@ -5558,64 +5535,6 @@ static void otto_l3_fwd_work_do(struct work_struct *work)
 		otto_l3_rules_check(ctrl, AF_INET6, vrf_ingress);
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
-}
-
-static void otto_l3_netconf_data_ready(struct sock *sk)
-{
-	struct otto_l3_ctrl *ctrl = sk->sk_user_data;
-
-	queue_work(ctrl->priv->wq, &ctrl->fwd_work);
-}
-
-/* No notifier tells the kernel's own code of a forwarding sysctl changing,
- * only an RTM_NEWNETCONF to netlink listeners, sent under rtnl. Listen to
- * those.
- */
-static int otto_l3_netconf_open(struct otto_l3_ctrl *ctrl)
-{
-	struct sockaddr_nl snl = {
-		.nl_family = AF_NETLINK,
-		.nl_groups = BIT(RTNLGRP_IPV4_NETCONF - 1) | BIT(RTNLGRP_IPV6_NETCONF - 1),
-	};
-	struct socket *sock;
-	int err;
-
-	err = sock_create_kern(&init_net, AF_NETLINK, SOCK_RAW, NETLINK_ROUTE, &sock);
-	if (err)
-		return err;
-
-	/* Before the bind, which starts the messages. A message that cannot be
-	 * cloned for this socket comes only as sk_error_report: netlink_overrun()
-	 * sets ENOBUFS and marks the socket congested, which refuses every later
-	 * message until a receive empties the queue, so queue the work for that
-	 * too.
-	 */
-	write_lock_bh(&sock->sk->sk_callback_lock);
-	sock->sk->sk_user_data = ctrl;
-	sock->sk->sk_data_ready = otto_l3_netconf_data_ready;
-	sock->sk->sk_error_report = otto_l3_netconf_data_ready;
-	write_unlock_bh(&sock->sk->sk_callback_lock);
-
-	err = kernel_bind(sock, (struct sockaddr *)&snl, sizeof(snl));
-	if (err) {
-		sock_release(sock);
-		return err;
-	}
-
-	ctrl->netconf_sock = sock;
-	return 0;
-}
-
-/* The release takes the socket out of the groups once no broadcast is
- * delivering to it, so nothing queues the work after it.
- */
-static void otto_l3_netconf_close(struct otto_l3_ctrl *ctrl)
-{
-	if (!ctrl->netconf_sock)
-		return;
-
-	sock_release(ctrl->netconf_sock);
-	ctrl->netconf_sock = NULL;
 }
 
 #if IS_REACHABLE(CONFIG_IPV6)
@@ -6721,7 +6640,7 @@ void otto_l3_remove(struct otto_dsa_priv *priv)
 	disable_work_sync(&ctrl->fwd_report_work);
 	/* No work once the socket is gone, and none queued after this */
 	disable_work_sync(&ctrl->fwd_work);
-	otto_l3_netconf_close(ctrl);
+	otto_netlink_close(&ctrl->netconf);
 	/* DSA fast ages the ports again as it takes them down */
 	disable_work_sync(&ctrl->fast_age_work);
 	disable_work_sync(&ctrl->port_work);
@@ -7152,7 +7071,8 @@ int otto_l3_probe(struct device *dev, struct otto_dsa_priv *priv)
 	 * the kernel would not forward. Without the socket the driver cannot
 	 * follow the sysctls, and keeps all forwarding in software.
 	 */
-	err = otto_l3_netconf_open(ctrl);
+	err = otto_netlink_open(&ctrl->netconf, priv->wq, &ctrl->fwd_work,
+				BIT(RTNLGRP_IPV4_NETCONF - 1) | BIT(RTNLGRP_IPV6_NETCONF - 1));
 	if (err) {
 		dev_err(dev, "cannot follow the forwarding sysctls (%d), forwarding stays in software\n",
 			err);
