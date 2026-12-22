@@ -42,6 +42,9 @@ enum otto_l2_action {
 /* The multicast groups use the portmasks below the ones for flooding */
 #define MC_PMASK_GROUPS			MC_PMASK_UNKN_MC_IDX
 
+/* A LAG where RTL93xx takes a port or a trunk */
+#define OTTO_L2_93XX_TRUNK(group)		(BIT(10) | (group))
+
 struct otto_l2_cfg {
 	u8 bucket_size;
 	/* An L3 next hop can name a CAM entry by its L2 index */
@@ -61,6 +64,7 @@ struct otto_l2_cfg {
 	void (*enable_flood)(struct otto_dsa_priv *priv, int port, bool enable);
 	void (*enable_learning)(struct otto_dsa_priv *priv, int port, bool enable);
 	void (*enable_mcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
+	/* RTL93xx also takes OTTO_L2_93XX_TRUNK() for a port */
 	int (*fast_age)(struct otto_dsa_priv *priv, int port, int vid);
 	u32 (*hash_key)(struct otto_dsa_priv *priv, u64 seed);
 	u64 (*hash_seed)(u64 mac, u32 vid);

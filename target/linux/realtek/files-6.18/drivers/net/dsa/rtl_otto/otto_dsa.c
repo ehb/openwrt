@@ -459,13 +459,19 @@ static int otto_dsa_port_vlan_protocol(struct dsa_switch *ds, int port, u16 prot
 /* Drop the learnt entries of @port, in VLAN @vid, or in all of them for -1 */
 int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 {
-	int err;
+	int err, group;
 
 	if (!priv->l2->fast_age)
 		return -EOPNOTSUPP;
 
-	scoped_guard(mutex, &priv->reg_mutex)
+	scoped_guard(mutex, &priv->reg_mutex) {
 		err = priv->l2->fast_age(priv, port, vid);
+
+		/* RTL93xx learns what is behind a LAG on the LAG, not on its ports */
+		group = otto_lag_find_group_from_port(priv, port);
+		if (!err && group >= 0 && priv->lag->prepare_fdb)
+			err = priv->l2->fast_age(priv, OTTO_L2_93XX_TRUNK(group), vid);
+	}
 
 	otto_l3_fast_aged(priv);
 
