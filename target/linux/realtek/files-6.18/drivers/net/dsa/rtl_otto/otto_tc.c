@@ -2395,7 +2395,7 @@ static bool otto_tc_flower_is_sample(struct flow_cls_offload *cls)
 	       rule->action.entries[0].id == FLOW_ACTION_SAMPLE;
 }
 
-static int otto_tc_sample_set(struct otto_dsa_priv *priv, int port, u32 rate)
+static int otto_tc_sflow_port_sample_set(struct otto_dsa_priv *priv, int port, u32 rate)
 {
 	return regmap_update_bits(priv->map, RTL93XX_SFLOW_PORT_CTRL(priv->tc->sflow_ctrl, port),
 				  RTL93XX_SFLOW_PORT_RATE_INGRESS, rate);
@@ -2410,7 +2410,7 @@ static int otto_tc_sample_add(struct otto_dsa_priv *priv, int port,
 	int err;
 
 	if (!IS_REACHABLE(CONFIG_PSAMPLE) || !ingress || !cls->common.skip_sw ||
-	    !priv->tc->sflow_ctrl || !otto_tc_flower_uses_only(cls, 0) ||
+	    !priv->tc->port_sample_set || !otto_tc_flower_uses_only(cls, 0) ||
 	    !flow_action_basic_hw_stats_check(&rule->action, cls->common.extack))
 		return -EOPNOTSUPP;
 
@@ -2439,7 +2439,7 @@ static int otto_tc_sample_add(struct otto_dsa_priv *priv, int port,
 		return -EBUSY;
 	}
 
-	err = otto_tc_sample_set(priv, port, act->sample.rate);
+	err = priv->tc->port_sample_set(priv, port, act->sample.rate);
 	if (err)
 		return err;
 
@@ -2473,7 +2473,7 @@ static int otto_tc_sample_del(struct otto_dsa_priv *priv, int port,
 		if (p->sample_cookie != cls->cookie)
 			return -ENOENT;
 
-		otto_tc_sample_set(priv, port, 0);
+		priv->tc->port_sample_set(priv, port, 0);
 		group = rcu_replace_pointer(p->sample_group, NULL,
 					    lockdep_is_held(&priv->reg_mutex));
 		p->sample_cookie = 0;
@@ -3257,6 +3257,8 @@ const struct otto_tc_cfg otto_tc_838x_cfg = {
 
 const struct otto_tc_cfg otto_tc_839x_cfg = {
 	.sflow_ctrl = RTL839X_SFLOW_CTRL,
+
+	.port_sample_set = otto_tc_sflow_port_sample_set,
 };
 
 const struct otto_tc_cfg otto_tc_930x_cfg = {
@@ -3269,6 +3271,7 @@ const struct otto_tc_cfg otto_tc_930x_cfg = {
 	.port_policer_set = otto_tc_93xx_port_policer_set,
 	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
+	.port_sample_set = otto_tc_sflow_port_sample_set,
 };
 
 const struct otto_tc_cfg otto_tc_931x_cfg = {
@@ -3281,4 +3284,5 @@ const struct otto_tc_cfg otto_tc_931x_cfg = {
 	.port_policer_set = otto_tc_93xx_port_policer_set,
 	.port_rate_police_add = otto_tc_931x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_931x_port_rate_police_del,
+	.port_sample_set = otto_tc_sflow_port_sample_set,
 };
