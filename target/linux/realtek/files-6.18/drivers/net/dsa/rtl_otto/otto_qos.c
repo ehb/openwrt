@@ -26,7 +26,10 @@
 #define RTL838X_QM_INTPRI2QID_CTRL		(0x5F00)
 #define RTL839X_QM_INTPRI2QID_CTRL(qnum)	(0x1110 + ((qnum) << 2)) /* qnum: queues - 1 */
 #define RTL839X_QM_PORT_QNUM(p)			(0x1130 + (((p / 10) << 2)))
-#define RTL839X_PRI_SEL_PORT_PRI(p)		(0x10A8 + (((p / 10) << 2)))
+#define RTL839X_PRI_SEL_DSCP_REMAP		(0x108C)
+#define RTL839X_PRI_SEL_PORT_PRI		(0x10A8)
+#define RTL839X_PRI_SEL_PORT_PRI_COPY		(0x6C10)
+#define RTL839X_PRI_SEL_PORT_TBL_IDX_CTRL	(0x10C0)
 #define RTL838X_PRI_SEL_DSCP_REMAP		(0x5F98)
 #define RTL838X_PRI_SEL_PORT_PRI		(0x5FB8)
 #define RTL838X_PRI_SEL_PORT_PRI_MAC		(0xA358)
@@ -292,15 +295,6 @@ static void otto_qos_839x_set_egress_queue(struct otto_dsa_priv *priv, int port,
 	regmap_write_bits(priv->map, RTL839X_QM_PORT_QNUM(port), mask, (queue & 0x7) << shift);
 }
 
-/* Sets the priority assigned of an ingress port, the port can be the CPU-port */
-static void otto_qos_839x_set_ingress_priority(struct otto_dsa_priv *priv, int port, int priority)
-{
-	int shift = ((port % 10) * 3);
-	u32 val = (u32)priority << shift;
-
-	regmap_write_bits(priv->map, RTL839X_PRI_SEL_PORT_PRI(port), (7 << shift) | val, val);
-}
-
 static void otto_qos_839x_set_scheduling_algorithm(struct otto_dsa_priv *priv, int port,
 						 enum scheduler_type sched)
 {
@@ -559,12 +553,12 @@ static void otto_qos_839x_init(struct otto_dsa_priv *priv)
 	/* One register for each number of queues, and all ports have eight */
 	otto_qos_set_prio2queue(priv, RTL839X_QM_INTPRI2QID_CTRL(MAX_PRIOS - 1));
 	otto_qos_set_prio2queue(priv, RTL839X_QM_PKT2CPU_INTPRI_MAP);
+	otto_qos_set_trust_groups(priv, RTL839X_PRI_SEL_TBL_CTRL(0));
 
 	for (int port = 0; port <= priv->r->cpu_port; port++)
 		otto_qos_839x_set_egress_queue(priv, port, 7);
 
 	for (int port = 0; port <= priv->r->cpu_port; port++) {
-		otto_qos_839x_set_ingress_priority(priv, port, 0);
 		otto_qos_839x_set_scheduling_algorithm(priv, port, WEIGHTED_FAIR_QUEUE);
 		otto_qos_839x_set_scheduling_queue_weights(priv, port, otto_qos_default_queue_weights);
 		/* Do re-marking based on outer tag */
@@ -606,6 +600,11 @@ static void otto_qos_839x_init(struct otto_dsa_priv *priv)
 }
 
 const struct otto_qos_cfg otto_qos_839x_cfg = {
+	.pri_sel_port_pri = RTL839X_PRI_SEL_PORT_PRI,
+	.pri_sel_port_pri_copy = RTL839X_PRI_SEL_PORT_PRI_COPY,
+	.pri_sel_port_tbl_idx = RTL839X_PRI_SEL_PORT_TBL_IDX_CTRL,
+	.pri_sel_remap_dscp = RTL839X_PRI_SEL_DSCP_REMAP,
+
 	.init = otto_qos_839x_init,
 };
 
@@ -981,9 +980,8 @@ void otto_qos_setup(struct dsa_switch *ds)
 	struct otto_dsa_priv *priv = ds->priv;
 	struct dsa_port *dp;
 
-	if (priv->qos->pri_sel_port_tbl_idx)
-		dsa_switch_for_each_user_port(dp, ds)
-			otto_qos_port_set_group(priv, dp->index, 0);
+	dsa_switch_for_each_user_port(dp, ds)
+		otto_qos_port_set_group(priv, dp->index, 0);
 
 	/* DSA reads the priority of a port back, but not the copy: start with both the same */
 	if (priv->qos->pri_sel_port_pri_copy)
@@ -992,9 +990,6 @@ void otto_qos_setup(struct dsa_switch *ds)
 
 	if (priv->storm)
 		priv->storm->init(priv);
-
-	if (!priv->qos->pri_sel_remap_dscp)
-		return;
 
 	for (int dscp = 0; dscp < DSCP_MAP_MAX; dscp++)
 		otto_qos_prio_set(priv, priv->qos->pri_sel_remap_dscp, dscp, dscp >> 3);
@@ -1013,18 +1008,12 @@ int otto_qos_port_get_default_prio(struct dsa_switch *ds, int port)
 {
 	struct otto_dsa_priv *priv = ds->priv;
 
-	if (!priv->qos->pri_sel_port_pri)
-		return 0;
-
 	return otto_qos_prio_get(priv, priv->qos->pri_sel_port_pri, port);
 }
 
 int otto_qos_port_set_default_prio(struct dsa_switch *ds, int port, u8 prio)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-
-	if (!priv->qos->pri_sel_port_pri)
-		return -EOPNOTSUPP;
 
 	if (prio >= MAX_PRIOS)
 		return -EINVAL;
@@ -1039,18 +1028,12 @@ int otto_qos_port_get_dscp_prio(struct dsa_switch *ds, int port, u8 dscp)
 {
 	struct otto_dsa_priv *priv = ds->priv;
 
-	if (!priv->qos->pri_sel_remap_dscp)
-		return -EOPNOTSUPP;
-
 	return otto_qos_prio_get(priv, priv->qos->pri_sel_remap_dscp, dscp);
 }
 
 int otto_qos_port_add_dscp_prio(struct dsa_switch *ds, int port, u8 dscp, u8 prio)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-
-	if (!priv->qos->pri_sel_remap_dscp)
-		return -EOPNOTSUPP;
 
 	if (prio >= MAX_PRIOS)
 		return -EINVAL;
@@ -1069,9 +1052,6 @@ int otto_qos_port_del_dscp_prio(struct dsa_switch *ds, int port, u8 dscp, u8 pri
 	struct dcb_ieee_app_dscp_map map = {};
 	struct otto_dsa_priv *priv = ds->priv;
 	u8 mask;
-
-	if (!priv->qos->pri_sel_remap_dscp)
-		return -EOPNOTSUPP;
 
 	if (IS_ENABLED(CONFIG_DCB))
 		dcb_ieee_getapp_dscp_prio_mask_map(dsa_to_port(ds, port)->user, &map);
@@ -1092,9 +1072,6 @@ int otto_qos_port_get_apptrust(struct dsa_switch *ds, int port, u8 *sel, int *ns
 	const struct otto_qos_trust *trust;
 	u32 v = 0;
 
-	if (!priv->qos->pri_sel_port_tbl_idx)
-		return -EOPNOTSUPP;
-
 	regmap_read(priv->map, priv->qos->pri_sel_port_tbl_idx + (port / 16) * 4, &v);
 	trust = &otto_qos_trust_groups[(v & OTTO_PORT_TBL_IDX_CTRL_IDX_MASK(port)) >>
 				       OTTO_PORT_TBL_IDX_CTRL_IDX_OFFSET(port)];
@@ -1108,9 +1085,6 @@ int otto_qos_port_get_apptrust(struct dsa_switch *ds, int port, u8 *sel, int *ns
 int otto_qos_port_set_apptrust(struct dsa_switch *ds, int port, const u8 *sel, int nsel)
 {
 	struct otto_dsa_priv *priv = ds->priv;
-
-	if (!priv->qos->pri_sel_port_tbl_idx)
-		return -EOPNOTSUPP;
 
 	for (int group = 0; group < ARRAY_SIZE(otto_qos_trust_groups); group++) {
 		const struct otto_qos_trust *trust = &otto_qos_trust_groups[group];
