@@ -1618,6 +1618,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	if (!priv->pie->rule_id_is_log_counter) {
 		flow->rule.packet_cntr = otto_stats_packet_cntr_alloc(priv);
 		if (flow->rule.packet_cntr < 0) {
+			NL_SET_ERR_MSG_MOD(f->common.extack, "all counters are in use");
 			err = -ENOSPC;
 			goto out_remove;
 		}
@@ -2298,9 +2299,18 @@ static int otto_tc_sample_add(struct otto_dsa_priv *priv, int port,
 	struct otto_dsa_port *p = &priv->ports[port];
 	int err;
 
-	if (!IS_REACHABLE(CONFIG_PSAMPLE) || !ingress || !cls->common.skip_sw ||
-	    !priv->tc->port_sample_set || !otto_tc_flower_uses_only(cls, 0) ||
-	    !flow_action_basic_hw_stats_check(&rule->action, cls->common.extack))
+	if (!IS_REACHABLE(CONFIG_PSAMPLE) || !priv->tc->port_sample_set) {
+		NL_SET_ERR_MSG_MOD(cls->common.extack, "sample not supported on this switch");
+		return -EOPNOTSUPP;
+	}
+
+	if (!ingress || !cls->common.skip_sw || !otto_tc_flower_uses_only(cls, 0)) {
+		NL_SET_ERR_MSG_MOD(cls->common.extack,
+				   "sample: only at ingress, with skip_sw and without a match");
+		return -EOPNOTSUPP;
+	}
+
+	if (!flow_action_basic_hw_stats_check(&rule->action, cls->common.extack))
 		return -EOPNOTSUPP;
 
 	if (!IS_BUILTIN(CONFIG_NET_DSA_RTL83XX) || !IS_BUILTIN(CONFIG_NET_RTL838X)) {
