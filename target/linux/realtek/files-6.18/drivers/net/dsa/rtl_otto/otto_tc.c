@@ -29,6 +29,14 @@ struct rtl83xx_flow_key {
 	unsigned long port;
 };
 
+/* A filter that tc has for a port, whether it is in the hardware or not */
+struct otto_tc_filter {
+	struct list_head list;
+	struct rtl83xx_flow_key key;
+	const void *mask;	/* flower's mask, only compared, NULL for nft */
+	u32 mask_seq;		/* when flower added that mask */
+};
+
 struct rtl83xx_flow {
 	struct rtl83xx_flow_key key;
 	struct rhash_head node;
@@ -980,6 +988,7 @@ int otto_tc_init(struct otto_dsa_priv *priv)
 	mutex_init(&priv->tc_flow_lock);
 	INIT_LIST_HEAD(&priv->tc_redirects);
 	INIT_LIST_HEAD(&priv->tc_flows);
+	INIT_LIST_HEAD(&priv->tc_filters);
 	INIT_DELAYED_WORK(&priv->drops_work, otto_tc_drops_poll);
 	priv->tc_initialized = true;
 
@@ -1031,6 +1040,8 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 
 void otto_tc_cleanup(struct otto_dsa_priv *priv)
 {
+	struct otto_tc_filter *f, *next;
+
 	if (!priv->tc_initialized)
 		return;
 
@@ -1043,6 +1054,8 @@ void otto_tc_cleanup(struct otto_dsa_priv *priv)
 	 */
 	mutex_lock(&priv->tc_flow_lock);
 	rhashtable_free_and_destroy(&priv->tc_ht, otto_tc_flow_free, priv);
+	list_for_each_entry_safe(f, next, &priv->tc_filters, list)
+		kfree(f);
 	priv->tc_initialized = false;
 	mutex_unlock(&priv->tc_flow_lock);
 
@@ -1190,25 +1203,78 @@ static int otto_tc_lblock_pick(struct otto_dsa_priv *priv, struct rtl83xx_flow *
 	return best;
 }
 
+static struct otto_tc_filter *otto_tc_filter_find(struct otto_dsa_priv *priv,
+						  const struct rtl83xx_flow_key *key)
+{
+	struct otto_tc_filter *f;
+
+	lockdep_assert_held(&priv->tc_flow_lock);
+
+	list_for_each_entry(f, &priv->tc_filters, list)
+		if (f->key.cookie == key->cookie && f->key.port == key->port)
+			return f;
+
+	return NULL;
+}
+
 /* tc tries the rules of a port by pref, and within one pref flower tries its masks in the
  * order it added them. Its filters of one pref share their masks, and a new one goes to the
- * end of its list. The rules of an nft chain have one priority and match in the order they
- * were added, so each counts as a mask of its own; nft frees them once it is done.
+ * end of its list, also if the switch does not take the filter. The rules of an nft chain
+ * have one priority and match in the order they were added, so each counts as a mask of its
+ * own; nft frees them once it is done.
  */
-static void otto_tc_flow_mask_seq(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+static int otto_tc_filter_add(struct otto_dsa_priv *priv, int port, struct flow_cls_offload *cls)
 {
-	struct rtl83xx_flow *f;
+	struct rtl83xx_flow_key key = { .cookie = cls->cookie, .port = port };
+	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
+	struct otto_tc_filter *f, *new;
 	u32 last = 0;
 
-	list_for_each_entry(f, &priv->tc_flows, list) {
-		if (flow->mask && f->mask == flow->mask) {
-			flow->mask_seq = f->mask_seq;
-			return;
+	guard(mutex)(&priv->tc_flow_lock);
+
+	if (!priv->tc_initialized)
+		return -ENODEV;
+
+	if (otto_tc_filter_find(priv, &key))
+		return -EEXIST;
+
+	new = kzalloc(sizeof(*new), GFP_KERNEL);
+	if (!new)
+		return -ENOMEM;
+
+	new->key = key;
+	if (!otto_tc_rule_is_nft(rule))
+		new->mask = rule->match.mask;
+
+	list_for_each_entry(f, &priv->tc_filters, list) {
+		if (new->mask && f->mask == new->mask) {
+			new->mask_seq = f->mask_seq;
+			break;
 		}
 		last = max(last, f->mask_seq);
 	}
+	if (!new->mask_seq)
+		new->mask_seq = last + 1;
+	list_add(&new->list, &priv->tc_filters);
 
-	flow->mask_seq = last + 1;
+	return 0;
+}
+
+static void otto_tc_filter_del(struct otto_dsa_priv *priv, int port, unsigned long cookie)
+{
+	struct rtl83xx_flow_key key = { .cookie = cookie, .port = port };
+	struct otto_tc_filter *f;
+
+	guard(mutex)(&priv->tc_flow_lock);
+
+	if (!priv->tc_initialized)
+		return;
+
+	f = otto_tc_filter_find(priv, &key);
+	if (f) {
+		list_del(&f->list);
+		kfree(f);
+	}
 }
 
 /* Whether tc tries rule a before rule b. Filters with the same mask never match the same frame,
@@ -1343,8 +1409,6 @@ static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *f
 	int first = otto_tc_lblock_pick(priv, flow);
 	int idx, err;
 
-	otto_tc_flow_mask_seq(priv, flow);
-
 	if (first < 0) {
 		NL_SET_ERR_MSG_MOD(extack, "no free PIE entry with a template for this rule");
 		return first;
@@ -1447,6 +1511,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 {
 	struct rtl83xx_flow_key key = { .cookie = f->cookie, .port = ingress_port };
 	struct otto_dsa_port *p = &priv->ports[ingress_port];
+	struct otto_tc_filter *filter;
 	struct rtl83xx_flow *flow;
 	bool may_match_bcast;
 	int err = 0;
@@ -1502,6 +1567,12 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	}
 	dev_dbg(priv->dev, "new flow\n");
 
+	filter = otto_tc_filter_find(priv, &key);
+	if (!filter) {
+		err = -ENOENT;
+		goto out_unlock;
+	}
+
 	flow = kzalloc(sizeof(*flow), GFP_KERNEL);
 	if (!flow) {
 		err = -ENOMEM;
@@ -1510,8 +1581,8 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 
 	flow->key = key;
 	flow->prio = f->common.prio;
-	if (!otto_tc_rule_is_nft(flow_cls_offload_flow_rule(f)))
-		flow->mask = flow_cls_offload_flow_rule(f)->match.mask;
+	flow->mask = filter->mask;
+	flow->mask_seq = filter->mask_seq;
 	flow->priv = priv;
 	flow->port = ingress_port;
 	flow->may_match_bcast = may_match_bcast;
@@ -2518,8 +2589,8 @@ void otto_tc_port_policer_del(struct dsa_switch *ds, int port)
 	priv->ports[port].rate_police_ingress = 0;
 }
 
-int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
-			   struct flow_cls_offload *cls, bool ingress)
+static int otto_tc_flower_offload(struct dsa_switch *ds, int port,
+				  struct flow_cls_offload *cls, bool ingress)
 {
 	struct otto_dsa_priv *priv = ds->priv;
 	struct otto_dsa_port *p = &priv->ports[port];
@@ -2582,12 +2653,38 @@ unlock:
 	return ret;
 }
 
+int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
+			   struct flow_cls_offload *cls, bool ingress)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	int err;
+
+	if (!ingress)
+		return otto_tc_flower_offload(ds, port, cls, ingress);
+
+	err = otto_tc_filter_add(priv, port, cls);
+	if (err)
+		return err;
+
+	/* tc keeps a filter that is not in the hardware, unless it has skip_sw, and in both
+	 * cases tells the driver when it goes. nft does not for a rule that was refused.
+	 */
+	err = otto_tc_flower_offload(ds, port, cls, ingress);
+	if (err && otto_tc_rule_is_nft(flow_cls_offload_flow_rule(cls)))
+		otto_tc_filter_del(priv, port, cls->cookie);
+
+	return err;
+}
+
 int otto_tc_cls_flower_del(struct dsa_switch *ds, int port,
 			   struct flow_cls_offload *cls, bool ingress)
 {
 	struct otto_dsa_priv *priv = ds->priv;
 	struct otto_dsa_port *p = &priv->ports[port];
 	int ret;
+
+	if (ingress)
+		otto_tc_filter_del(priv, port, cls->cookie);
 
 	/* PIE flower rules are ingress only. Try to remove a PIE rule first;
 	 * if none exists for this cookie, fall back to port rate policing.

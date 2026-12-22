@@ -487,6 +487,7 @@ struct otto_dsa_priv {
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
 	struct list_head tc_redirects;	/* under tc_flow_lock, see otto_tc_redirects_update() */
 	struct list_head tc_flows;	/* flower rules with a PIE entry, under tc_flow_lock */
+	struct list_head tc_filters;	/* all flower rules, under tc_flow_lock */
 	struct otto_pie_range pie_ranges[OTTO_PIE_RANGES];	/* under tc_flow_lock */
 	struct otto_meter meters[OTTO_METERS];
 	struct otto_meter_burst meter_burst[OTTO_METER_UNITS][OTTO_METER_BURSTS];
