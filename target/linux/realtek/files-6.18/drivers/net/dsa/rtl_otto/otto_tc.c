@@ -92,6 +92,17 @@ struct rtl83xx_flow {
 #define RTL93XX_SFLOW_PORT_RATE_INGRESS		GENMASK(15, 0)
 
 /* Parse the flow rule for the matching conditions */
+/* Whether a rule comes from nft and not from tc flower. nft keeps the key and the
+ * mask of a rule in one struct, where flower shares its masks between filters.
+ */
+static bool otto_tc_rule_is_nft(const struct flow_rule *rule)
+{
+	const struct nft_flow_match *match = container_of(rule->match.dissector,
+							  struct nft_flow_match, dissector);
+
+	return rule->match.key == &match->key && rule->match.mask == &match->mask;
+}
+
 static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 				   struct flow_rule *rule, struct rtl83xx_flow *flow)
 {
@@ -222,6 +233,13 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			flow->rule.itag = match.key->vlan_id;
 			flow->rule.itag_m = match.mask->vlan_id;
 		}
+	} else if (flow->rule.mask.frame_type && !otto_tc_rule_is_nft(rule)) {
+		/* For tc the protocol of a tagged frame is that of its tag, but
+		 * the PIE takes the frame type from behind it: match no tagged
+		 * one. nft looks behind the tag as well.
+		 */
+		flow->rule.mask.itag_exist = true;
+		flow->rule.mask.otag_exist = true;
 	}
 
 	/* cls_flower keeps IPv4 and IPv6 addresses in one union, so an IPv4
@@ -1218,7 +1236,6 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 {
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	struct otto_dsa_port *p = &priv->ports[ingress_port];
-	const struct nft_flow_match *nft;
 	struct rtl83xx_flow *flow;
 	bool may_match_bcast;
 	int err = 0;
@@ -1279,11 +1296,10 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	flow->may_match_bcast = may_match_bcast;
 	flow->chain_index = f->common.chain_index;
 	flow->priority = f->common.prio;
-	/* flower shares a mask between its filters. nft has one for each rule, in a struct
-	 * with the dissector, and frees it once the rule is offloaded.
+	/* flower shares a mask between its filters. nft has one for each rule and frees it
+	 * once the rule is offloaded.
 	 */
-	nft = container_of(rule->match.dissector, struct nft_flow_match, dissector);
-	if (rule->match.mask != &nft->mask)
+	if (!otto_tc_rule_is_nft(rule))
 		flow->mask = rule->match.mask;
 	/* kzalloc() leaves this at 0, a valid counter id; -1 means "none". */
 	flow->rule.packet_cntr = -1;
