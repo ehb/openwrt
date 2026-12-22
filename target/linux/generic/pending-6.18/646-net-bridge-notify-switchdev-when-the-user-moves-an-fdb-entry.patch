@@ -1,0 +1,44 @@
+From: ehb beh <github@couchlock.de>
+Date: Wed, 23 Dec 2026 00:55:00 +0100
+Subject: [PATCH] net: bridge: notify switchdev when the user moves an fdb entry
+
+When a frame makes an fdb entry roam to another port, br_fdb_update() tells
+switchdev that the entry leaves the old port before it reports the new
+one. When the user moves an entry, only the new port is reported:
+
+  bridge fdb add 02:00:00:00:00:01 dev bond0 master static
+  bridge fdb replace 02:00:00:00:00:01 dev lan1 master static
+
+A switch with one table does not mind, the second entry overwrites the
+first. But DSA counts the entries of a LAG and of the CPU port, as several
+ports ask for the same one, and never drops the count here. A further
+"replace" back to bond0 finds the address still listed, so DSA does not
+call the driver, and the switch keeps sending to lan1. Deleting the entry
+does not remove it from the switch either, and when the LAG goes away, DSA
+warns that its list is not empty. The same happens to an entry that moves
+from the bridge device itself to a port: it stays on the CPU port.
+
+Notify the deletion before the port changes, as for an entry that roams.
+br_switchdev_fdb_notify() leaves out what switchdev was never told about.
+
+Assisted-by: claude-code:claude-opus-5-6
+---
+--- a/net/bridge/br_fdb.c
++++ b/net/bridge/br_fdb.c
+@@ -1223,6 +1223,7 @@ static int fdb_add_entry(struct net_bri
+ 			return -EEXIST;
+ 
+ 		if (READ_ONCE(fdb->dst) != source) {
++			br_switchdev_fdb_notify(br, fdb, RTM_DELNEIGH);
+ 			WRITE_ONCE(fdb->dst, source);
+ 			modified = true;
+ 		}
+@@ -1578,6 +1579,8 @@ int br_fdb_external_learn_add(struct net
+ 		WRITE_ONCE(fdb->updated, jiffies);
+ 
+ 		if (READ_ONCE(fdb->dst) != p) {
++			if (swdev_notify)
++				br_switchdev_fdb_notify(br, fdb, RTM_DELNEIGH);
+ 			WRITE_ONCE(fdb->dst, p);
+ 			modified = true;
+ 		}
