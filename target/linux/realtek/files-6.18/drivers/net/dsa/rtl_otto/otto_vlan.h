@@ -89,6 +89,8 @@ struct otto_vlan_cfg {
 	int port_tag_ctrl;
 	/* Keep the tags of a frame, set on its ingress and egress port */
 	u32 port_tag_keep;
+	/* The profile of VLAN 0, in which nothing is learnt, 0 for that of all VLANs */
+	int no_learn_profile;
 
 	void (*fwd_on_inner)(struct otto_dsa_priv *priv, int port, bool is_set);
 	void (*port_keep_tag_set)(struct otto_dsa_priv *priv, int port, bool keep_outer,

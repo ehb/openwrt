@@ -657,6 +657,8 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 
 	priv->vlan->profile_setup(priv, 0);
 	priv->vlan->profile_dump(priv, 0);
+	if (priv->vlan->no_learn_profile)
+		priv->vlan->profile_setup(priv, priv->vlan->no_learn_profile);
 
 	if (priv->vlan->qinq_setup)
 		priv->vlan->qinq_setup(priv);
@@ -677,12 +679,17 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 	 * regardless if the actual ingress VID. Any port with untagged
 	 * egress VLAN(s) must therefore be a member of VLAN 0 to support
 	 * CPU port as ingress when VLAN filtering is enabled.
+	 *
+	 * Nothing in it is to be learnt from: it holds the frames of ports in no
+	 * bridge, and those a rule keeps from one, see otto_l3_port_vlan_write().
 	 */
 	for (int i = 0; i <= priv->r->cpu_port; i++) {
 		otto_vlan_port_pvid_set(priv, i, 0);
 		info.member_ports |= BIT_ULL(i);
 	}
+	info.profile_id = priv->vlan->no_learn_profile;
 	priv->vlan->set_tagged(0, &info);
+	info.profile_id = 0;
 
 	/* The ports join these with otto_vlan_port_set_unaware_vid() */
 	info.member_ports = BIT_ULL(priv->r->cpu_port);
@@ -785,7 +792,7 @@ static int otto_vlan_838x_profile_get(struct otto_dsa_priv *priv, int idx,
 
 static void otto_vlan_838x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
-	u32 p = RTL838X_VLAN_L2_LEARN_EN(1) |
+	u32 p = RTL838X_VLAN_L2_LEARN_EN(profile != priv->vlan->no_learn_profile) |
 		RTL838X_VLAN_L2_UNKN_MC_FLD(MC_PMASK_UNKN_MC_IDX) |
 		RTL838X_VLAN_IP4_UNKN_MC_FLD(MC_PMASK_UNKN_MC_IDX) |
 		RTL838X_VLAN_IP6_UNKN_MC_FLD(MC_PMASK_UNKN_MC_IDX);
@@ -1733,6 +1740,7 @@ int otto_vlan_msti_set(struct dsa_switch *ds, struct dsa_bridge bridge,
 }
 
 const struct otto_vlan_cfg otto_vlan_838x_cfg = {
+	.no_learn_profile = 1,
 	.port_aft = RTL838X_VLAN_PORT_AFT,
 	.port_igr_fltr = RTL838X_VLAN_PORT_IGR_FLTR,
 	.port_tag_ctrl = RTL838X_VLAN_PORT_TAG_STS_CTRL_BASE,

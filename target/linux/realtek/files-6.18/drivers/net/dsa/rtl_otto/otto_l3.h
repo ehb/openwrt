@@ -25,6 +25,7 @@ struct socket;
 #define MAX_HOST_ROUTES		1536
 #define MAX_ROUTES		512
 #define OTTO_L3_GATE_RULES	128	/* the most PIE entries a family keeps for the tag gate */
+#define OTTO_L3_PORT_VLANS	112	/* and for the VLANs of devices on bridge ports */
 
 #define HASH_PICK(val, lsb, len) ((val & (((1 << len) - 1) << lsb)) >> lsb)
 
@@ -202,6 +203,14 @@ struct otto_l3_gate_rule {
 	bool tagged;
 };
 
+/* A VID whose tagged frames from @ports are all for the CPU. An entry that may not hold
+ * what it should has all bits set, a free one none.
+ */
+struct otto_l3_port_vlan {
+	u64 ports;
+	u16 vid;
+};
+
 struct otto_l3_ctrl {
 	const struct otto_l3_config *cfg;
 	struct device *dev;
@@ -240,6 +249,8 @@ struct otto_l3_ctrl {
 	int gate_rules;		/* how many, or -1 when unknown */
 	u64 gate_tag_ports;	/* ports it traps the other tagged frames of */
 	u64 gate_any_ports;	/* ports it traps the other frames of */
+	struct otto_l3_port_vlan port_vlans[OTTO_L3_PORT_VLANS];	/* by PIE entry */
+	struct otto_l3_port_vlan port_vlans_want[OTTO_L3_PORT_VLANS];
 	struct list_head routes_list;
 	struct list_head rmac_devs;	/* devices router MACs follow */
 	DECLARE_BITMAP(route_use_bm, MAX_ROUTES);

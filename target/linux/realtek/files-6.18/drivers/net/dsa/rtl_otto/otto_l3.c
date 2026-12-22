@@ -3291,13 +3291,13 @@ static bool otto_l3_bridge_takes_vid(const struct net_device *br, u16 vid, bool 
  * frames the gate traps. A standalone port, or its LAG, routes the tagged
  * frames of its 802.1Q uppers, and its untagged ones itself. A port of a
  * bridge without VLAN filtering takes tagged frames of any VID into the
- * bridge's own: they are Linux's only through a VLAN upper of the bridge,
- * which the switch does not route. A port of a bridge with VLAN filtering
- * routes the VLANs whose frames the bridge passes to itself or to its upper
- * for them; its other VLANs are only bridged. Of those that reach the bridge
- * itself only its PVID is looked up here, the CPU routes any other one that is
- * untagged on it. Their ingress VID is the tag's, or the port's PVID for an
- * untagged frame, which the rule's ITAG field holds.
+ * bridge's own: they are Linux's only through a VLAN upper of the bridge or
+ * of the port, which the switch does not route. A port of a bridge with VLAN
+ * filtering routes the VLANs whose frames the bridge passes to itself or to
+ * its upper for them; its other VLANs are only bridged. Of those that reach
+ * the bridge itself only its PVID is looked up here, the CPU routes any other
+ * one that is untagged on it. Their ingress VID is the tag's, or the port's
+ * PVID for an untagged frame, which the rule's ITAG field holds.
  */
 static int otto_l3_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_ports,
 				u64 *any_ports)
@@ -3460,8 +3460,123 @@ static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
 	return 0;
 }
 
+/* A VLAN upper of a port of a bridge without VLAN filtering takes its frames
+ * before the bridge sees them, also while it is down. The switch would forward
+ * them in the VID of the bridge.
+ */
+static int otto_l3_port_vlans_collect(struct otto_l3_ctrl *ctrl, int max)
+{
+	struct otto_l3_port_vlan *want = ctrl->port_vlans_want;
+	struct otto_dsa_priv *priv = ctrl->priv;
+	struct dsa_port *dp;
+	int i, n = 0;
+
+	rcu_read_lock();
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		struct net_device *upper;
+		struct list_head *iter;
+		u16 vid;
+
+		if (!dsa_port_bridge_dev_get(dp) || priv->ports[dp->index].vlan_filtering)
+			continue;
+
+		netdev_for_each_upper_dev_rcu(dsa_port_to_bridge_port(dp), upper, iter) {
+			if (!is_vlan_dev(upper) || vlan_dev_vlan_proto(upper) != htons(ETH_P_8021Q))
+				continue;
+
+			vid = vlan_dev_vlan_id(upper);
+			for (i = 0; i < n && want[i].vid != vid; i++)
+				;
+			if (i == max) {
+				dev_warn_once(ctrl->dev,
+					      "no rule left for %s, its bridge port forwards the frames as well\n",
+					      upper->name);
+				continue;
+			}
+			if (i == n)
+				want[n++] = (struct otto_l3_port_vlan){ .vid = vid };
+			want[i].ports |= BIT_ULL(dp->index);
+		}
+	}
+	rcu_read_unlock();
+
+	return n;
+}
+
+/* Trap all frames in @vid from @ports, broadcast included, or none without ports */
+static int otto_l3_port_vlan_write(struct otto_l3_ctrl *ctrl, int i, u16 vid, u64 ports)
+{
+	struct pie_rule pr = {};
+	int err;
+
+	if (ports) {
+		otto_l3_gate_trap_init(ctrl, &pr, ports, true);
+		pr.frame_type = 0;
+		pr.frame_type_m = 0;
+		pr.dmac_hit_sw = false;
+		pr.dmac_hit_sw_m = false;
+		pr.itag = vid;
+		pr.itag_m = VLAN_VID_MASK;
+
+		/* The switch learns the source address of a trapped frame as well. Do
+		 * not let the bridge have it: put the frame into VLAN 0, which does
+		 * not learn, and keep the tag for Linux. RTL839x has no action for it.
+		 */
+		if (ctrl->priv->vlan->no_learn_profile) {
+			pr.ivid_sel = true;
+			pr.ivid_act = PIE_ACT_VID_ASSIGN;
+			pr.ivid_data = 0;
+			pr.tagst_sel = true;
+			pr.tagst_data = RTL838X_PIE_TAGST_KEEP_INNER;
+		}
+	}
+	err = otto_pie_83xx_port_vlan_rule_write(ctrl->priv, i, &pr);
+	if (err)
+		dev_err_ratelimited(ctrl->dev, "rule for VLAN %u on bridge ports not written: %d\n",
+				    vid, err);
+	ctrl->port_vlans[i].vid = vid;
+	ctrl->port_vlans[i].ports = err ? U64_MAX : ports;
+
+	return err;
+}
+
+/* A VLAN stays in its entry, so that no other one coming or going lets its frames pass */
+static int otto_l3_83xx_port_vlans_sync(struct otto_l3_ctrl *ctrl)
+{
+	int max = min(ctrl->priv->pie->port_vlan_rules, OTTO_L3_PORT_VLANS);
+	struct otto_l3_port_vlan *want = ctrl->port_vlans_want;
+	int n = otto_l3_port_vlans_collect(ctrl, max);
+	int err = 0;
+
+	for (int i = 0; i < max; i++) {
+		struct otto_l3_port_vlan *have = &ctrl->port_vlans[i];
+		u64 ports = 0;
+
+		if (!have->ports)
+			continue;
+		for (int j = 0; j < n; j++)
+			if (want[j].vid == have->vid)
+				swap(ports, want[j].ports);
+		if (ports != have->ports)
+			err = otto_l3_port_vlan_write(ctrl, i, have->vid, ports) ?: err;
+	}
+
+	for (int i = 0, j = 0; j < n; j++) {
+		if (!want[j].ports)
+			continue;
+		while (i < max && ctrl->port_vlans[i].ports)
+			i++;
+		if (i == max)
+			return err ?: -ENOSPC;
+		err = otto_l3_port_vlan_write(ctrl, i, want[j].vid, want[j].ports) ?: err;
+	}
+
+	return err;
+}
+
 /* A forwarding PIE rule leaves out some ports, see otto_l3_83xx_ingress_blocked().
- * Write those whose set has changed again, and the tag gate.
+ * Write those whose set has changed again, the tag gate, and the VLANs kept from
+ * bridges.
  */
 static void otto_l3_isolation_work_do(struct work_struct *work)
 {
@@ -3475,7 +3590,8 @@ static void otto_l3_isolation_work_do(struct work_struct *work)
 	 */
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
-	err = otto_l3_83xx_gate_sync(ctrl);
+	err = otto_l3_83xx_port_vlans_sync(ctrl);
+	err = otto_l3_83xx_gate_sync(ctrl) ?: err;
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		if (r->is_host_route || r->row < FIRST_PREFIX_ROW || !r->attr.valid ||
 		    r->attr.action != ROUTE_ACT_FORWARD || otto_l3_row_frozen(ctrl, r))

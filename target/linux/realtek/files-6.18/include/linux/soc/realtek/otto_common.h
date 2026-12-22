@@ -7,7 +7,7 @@
 
 /* PIE rows whose rules give the CPU a copy of what the switch forwards as well */
 #define OTTO_PIE_COPY_RULES	16
-#define RTL838X_PIE_COPY_FIRST	512
+#define RTL838X_PIE_COPY_FIRST	624
 
 /* The queue of the CPU port for copies of sampled frames. No other frame uses it. Only if
  * the CPU gets the frame as well, the copy goes through the same queue as the frame.

@@ -243,6 +243,25 @@ int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_
 	return priv->pie->rule_install(priv, pr, idx);
 }
 
+/* The rules that keep the frames of a VLAN device from the bridge its port is in. On
+ * RTL838x they precede the copies for the CPU in their logical block: only the first hit
+ * of a block acts, and a copy would let the switch forward the frame.
+ */
+int otto_pie_83xx_port_vlan_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr)
+{
+	int idx = priv->pie->port_vlan_first + i;
+
+	if (i < 0 || i >= priv->pie->port_vlan_rules)
+		return -EINVAL;
+
+	if (!pr->valid) {
+		guard(mutex)(&priv->pie_mutex);
+		return priv->pie->rule_write(priv, idx, pr);
+	}
+
+	return priv->pie->rule_install(priv, pr, idx);
+}
+
 static int otto_pie_83xx_lookup_update(struct otto_dsa_priv *priv, u32 reg, u32 mask, u32 want)
 {
 	u32 val;
@@ -305,7 +324,9 @@ int otto_pie_copy_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule 
 
 /* RTL838X */
 
-/* Ingress tc uses 0..3, the copies for the CPU 4, the tag gate 5 and the temporary traps 6..7. */
+/* Ingress tc uses 0..3, the VLANs kept from a bridge and the copies for the CPU 4, the tag
+ * gate 5 and the temporary traps 6..7.
+ */
 #define RTL838X_COPY_FIRST	4
 #define RTL838X_GATE_FIRST	(RTL838X_COPY_FIRST + 1)
 #define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 1)
@@ -1315,7 +1336,8 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 	/* The copies for the CPU have a logical block of their own behind tc: a tc rule that
 	 * drops or redirects a frame wins, one that lets it go on does not keep it from the CPU.
 	 */
-	BUILD_BUG_ON(RTL838X_COPY_FIRST * PIE_BLOCK_SIZE != RTL838X_PIE_COPY_FIRST);
+	BUILD_BUG_ON(RTL838X_GATE_FIRST * PIE_BLOCK_SIZE !=
+		     RTL838X_PIE_COPY_FIRST + OTTO_PIE_COPY_RULES);
 
 	/* Keep them, the gate, temporary traps and routes out of the tc allocator. */
 	bitmap_set(priv->pie_use_bm, RTL838X_COPY_FIRST * PIE_BLOCK_SIZE,
@@ -1350,6 +1372,8 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.copy_first = RTL838X_PIE_COPY_FIRST,
 	.copy_rules = OTTO_PIE_COPY_RULES,
 	.gate_rules = PIE_BLOCK_SIZE,
+	.port_vlan_first = RTL838X_COPY_FIRST * PIE_BLOCK_SIZE,
+	.port_vlan_rules = PIE_BLOCK_SIZE - OTTO_PIE_COPY_RULES,
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
 	.group_blocks = RTL838X_COPY_FIRST,
@@ -1366,7 +1390,8 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 
 /* RTL839X */
 
-/* Blocks 0..3 are for ingress tc, 4 for the tag gate. The two temporary
+/* Blocks 0..3 are for ingress tc, 4 for the VLANs kept from a bridge and the
+ * tag gate. The two temporary
  * traps must precede all route rules and have independent lookup bits.
  * Keep all four prefix blocks and move the ingress/egress boundary by two.
  * The CPU tag decoder treats the traps as L3, just like the prefix rules.
@@ -1374,6 +1399,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 #define RTL839X_HOLD_FIRST	(RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE)
 #define RTL839X_PREFIX_FIRST	(RTL839X_HOLD_FIRST + 2)
 #define RTL839X_PIE_CUTLINE	(RTL839X_PREFIX_FIRST + PIE_L3_RULES / PIE_BLOCK_SIZE)
+#define RTL839X_PORT_VLAN_RULES	32
 
 /* Definition of the RTL839X-specific template field IDs as used in the PIE */
 enum rtl839x_template_field_id {
@@ -2268,7 +2294,9 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 
 const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.cls_flower = true,
-	.gate_rules = PIE_BLOCK_SIZE,
+	.gate_rules = PIE_BLOCK_SIZE - RTL839X_PORT_VLAN_RULES,
+	.port_vlan_first = RTL839X_PIE_L3_FIRST - PIE_BLOCK_SIZE,
+	.port_vlan_rules = RTL839X_PORT_VLAN_RULES,
 	.hold_rules = 2 * PIE_BLOCK_SIZE,
 	.l3_first = RTL839X_PREFIX_FIRST * PIE_BLOCK_SIZE,
 	.group_blocks = 1,

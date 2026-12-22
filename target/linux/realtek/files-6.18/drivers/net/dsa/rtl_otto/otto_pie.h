@@ -17,6 +17,9 @@
 /* Remarking action of RTL838x */
 #define RTL838X_PIE_RMK_DSCP(dscp)	(2 << 6 | (dscp))
 
+/* Tag status action of RTL838x: keep the inner tag as it came in, no change to the outer one */
+#define RTL838X_PIE_TAGST_KEEP_INNER	(3 << 2 | 2)
+
 #define PIE_BLOCK_SIZE 128
 #define MAX_PIE_ENTRIES (18 * PIE_BLOCK_SIZE)
 #define MAX_COUNTERS 2048
@@ -55,6 +58,8 @@ struct otto_pie_cfg {
 	int l3_first;	/* first of the entries kept for L3 routes */
 	int hold_rules;	/* temporary per-family traps before the routes */
 	int gate_rules;	/* tag gate before the traps and routes */
+	int port_vlan_first;	/* first of the entries for VLANs kept from a bridge */
+	int port_vlan_rules;
 	int copy_first;	/* first of the entries for copies to the CPU */
 	int copy_rules;	/* how many, 0 without */
 	int (*rule_read)(struct otto_dsa_priv *priv, int idx, struct pie_rule *pr);
@@ -71,6 +76,7 @@ int otto_pie_839x_l3_lookup(struct otto_dsa_priv *priv, u8 families);
 int otto_pie_83xx_l3_rule_read(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_l3_rule_write(struct otto_dsa_priv *priv, int row, struct pie_rule *pr);
 int otto_pie_83xx_gate_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
+int otto_pie_83xx_port_vlan_rule_write(struct otto_dsa_priv *priv, int i, struct pie_rule *pr);
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx);
 int otto_pie_range_get(struct otto_dsa_priv *priv, u32 type, u16 lower, u16 upper);
 bool otto_pie_ranges_overlap(struct otto_dsa_priv *priv, unsigned long a, unsigned long b);
