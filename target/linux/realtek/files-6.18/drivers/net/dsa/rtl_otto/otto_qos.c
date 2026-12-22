@@ -54,7 +54,7 @@
 #define RTL839X_PRI_SEL_DEI2DP_REMAP		(0x10EC)
 #define RTL839X_RMK_DEI_CTRL			(0x6AA4)
 #define RTL839X_WRED_PORT_THR_CTRL(i)		(0x6084 + ((i) << 2))
-#define RTL839X_WRED_QUEUE_THR_CTRL(q, i)	(0x6090 + ((q) * 12) + ((i) << 2))
+#define RTL839X_WRED_QUEUE_THR_CTRL(q, dp)	(0x6090 + ((q) * 12) + ((dp) << 2))
 #define RTL838X_PRI_DSCP_INVLD_CTRL0		(0x5FE8)
 #define RTL838X_RMK_IPRI_CTRL			(0xA460)
 #define RTL838X_RMK_OPRI_CTRL			(0xA464)
@@ -601,15 +601,15 @@ static void otto_qos_839x_init(struct otto_dsa_priv *priv)
 	regmap_write(priv->map, RTL839X_WRED_PORT_THR_CTRL(1), 4095 << 12 | 4095);
 	regmap_write(priv->map, RTL839X_WRED_PORT_THR_CTRL(2), 4095 << 12 | 4095);
 
-	/* Set queue-based congestion avoidance properties, register fields are as
-	 * for forward RTL839X_WRED_PORT_THR_CTRL
+	/* Set queue-based congestion avoidance properties for drop precedences 0-2,
+	 * register fields are as for RTL839X_WRED_PORT_THR_CTRL
 	 */
 	for (int q = 0; q < 8; q++) {
 		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 0),
 			     255 << 24 | 78 << 12 | 68);
-		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 0),
+		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 1),
 			     255 << 24 | 74 << 12 | 64);
-		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 0),
+		regmap_write(priv->map, RTL839X_WRED_QUEUE_THR_CTRL(q, 2),
 			     255 << 24 | 70 << 12 | 60);
 	}
 }
