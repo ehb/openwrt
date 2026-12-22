@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include <asm/mach-rtl-otto/mach-rtl-otto.h>
+#include <linux/bitfield.h>
 #include <linux/bitmap.h>
 #include <linux/bitops.h>
 #include <linux/errno.h>
@@ -49,6 +50,13 @@
 #define RTL930X_PIE_CLR_CTRL			(0xa66c)
 #define RTL931X_PIE_CLR_CTRL			(0x42D8)
 
+#define RTL838X_RNG_CHK_CTRL			(0x6540)
+#define RTL930X_RNG_CHK_CTRL			(0x9d60)
+#define PIE_RANGE_TYPE(ctrl, i)			((ctrl) + (i) * 8)
+#define PIE_RANGE_BOUNDS(ctrl, i)		((ctrl) + (i) * 8 + 4)
+#define   PIE_RANGE_UPPER			GENMASK(31, 16)
+#define   PIE_RANGE_LOWER			GENMASK(15, 0)
+
 #define RTL838X_DMY_REG27			(0x3378)
 
 #define RTL838X_ACL_PORT_LOOKUP_CTRL(p)		(0x616C + (((p) << 2)))
@@ -82,6 +90,78 @@ int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx)
 		clear_bit(idx, priv->pie_use_bm);
 
 	return err;
+}
+
+/* Find or set up a range check, whose number is its bit in the range check field */
+int otto_pie_range_get(struct otto_dsa_priv *priv, u32 type, u16 lower, u16 upper)
+{
+	u32 bounds = FIELD_PREP(PIE_RANGE_UPPER, upper) | FIELD_PREP(PIE_RANGE_LOWER, lower);
+	u32 ctrl = priv->pie->range_ctrl;
+	int free = -ENOSPC;
+	int err;
+
+	lockdep_assert_held(&priv->tc_flow_lock);
+
+	for (int i = 0; i < OTTO_PIE_RANGES; i++) {
+		struct otto_pie_range *range = &priv->pie_ranges[i];
+
+		if (range->refcount && range->type == type && range->bounds == bounds) {
+			range->refcount++;
+			return i;
+		}
+		if (!range->refcount && free < 0)
+			free = i;
+	}
+
+	if (free < 0)
+		return free;
+
+	err = regmap_write(priv->map, PIE_RANGE_TYPE(ctrl, free), type);
+	if (!err)
+		err = regmap_write(priv->map, PIE_RANGE_BOUNDS(ctrl, free), bounds);
+	if (err)
+		return err;
+
+	priv->pie_ranges[free] = (struct otto_pie_range) {
+		.refcount = 1,
+		.type = type,
+		.bounds = bounds,
+	};
+
+	return free;
+}
+
+/* Whether a port, or pair of ports, can be in all range checks of @a and of @b */
+bool otto_pie_ranges_overlap(struct otto_dsa_priv *priv, unsigned long a, unsigned long b)
+{
+	int i, j;
+
+	lockdep_assert_held(&priv->tc_flow_lock);
+
+	for_each_set_bit(i, &a, OTTO_PIE_RANGES) {
+		for_each_set_bit(j, &b, OTTO_PIE_RANGES) {
+			u32 x = priv->pie_ranges[i].bounds, y = priv->pie_ranges[j].bounds;
+
+			if (priv->pie_ranges[i].type != priv->pie_ranges[j].type)
+				continue;
+
+			if (FIELD_GET(PIE_RANGE_UPPER, x) < FIELD_GET(PIE_RANGE_LOWER, y) ||
+			    FIELD_GET(PIE_RANGE_UPPER, y) < FIELD_GET(PIE_RANGE_LOWER, x))
+				return false;
+		}
+	}
+
+	return true;
+}
+
+void otto_pie_range_put(struct otto_dsa_priv *priv, unsigned long ranges)
+{
+	int i;
+
+	lockdep_assert_held(&priv->tc_flow_lock);
+
+	for_each_set_bit(i, &ranges, OTTO_PIE_RANGES)
+		priv->pie_ranges[i].refcount--;
 }
 
 /* The number of the first of the n templates a block selects in reg that covers a rule */
@@ -1127,6 +1207,10 @@ static int otto_pie_838x_verify_template(struct pie_rule *pr, int t)
 	if (pr->itag_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ITAG))
 		return -1;
 
+	if (pr->field_range_check_m &&
+	    !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_RANGE_CHK))
+		return -1;
+
 	if (pr->tcp_info_m && !otto_pie_838x_templ_has(t, RTL838X_TEMPLATE_FIELD_ICMP_IGMP))
 		return -1;
 
@@ -1270,6 +1354,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.l3_first = RTL838X_PREFIX_FIRST * PIE_BLOCK_SIZE,
 	.group_blocks = RTL838X_COPY_FIRST,
 	.n_blocks = 12,
+	.range_ctrl = RTL838X_RNG_CHK_CTRL,
 	.tc_blocks = RTL838X_COPY_FIRST,
 
 	.init = otto_pie_838x_init,
@@ -2449,7 +2534,8 @@ static void otto_pie_930x_write_templated(u32 r[], struct pie_rule *pr, enum rtl
 			data_m = pr->tcp_info_m;
 			break;
 		case RTL930X_TEMPLATE_FIELD_RANGE_CHK:
-			pr_debug("RTL930X_TEMPLATE_FIELD_RANGE_CHK: not configured\n");
+			data = pr->field_range_check;
+			data_m = pr->field_range_check_m;
 			break;
 		default:
 			pr_debug("%s: unknown field %d\n", __func__, field_type);
@@ -2690,6 +2776,10 @@ static int otto_pie_930x_verify_template(struct pie_rule *pr, int t)
 	if (pr->itag_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_VLAN))
 		return -1;
 
+	if (pr->field_range_check_m &&
+	    !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_RANGE_CHK))
+		return -1;
+
 	if (pr->tcp_info_m && !otto_pie_930x_templ_has(t, RTL930X_TEMPLATE_FIELD_TCP_INFO))
 		return -1;
 
@@ -2868,6 +2958,7 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.flow_first = RTL930X_PIE_FLOW_FIRST,
 	.group_blocks = 1,
 	.n_blocks = 16,
+	.range_ctrl = RTL930X_RNG_CHK_CTRL,
 	.rule_id_is_log_counter = true,
 	.tc_blocks = 8,
 
