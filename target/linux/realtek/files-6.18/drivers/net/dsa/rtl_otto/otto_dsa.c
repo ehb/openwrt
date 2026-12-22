@@ -768,6 +768,13 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 
 	.devlink_param_get	= otto_l3_devlink_param_get,
 	.devlink_param_set	= otto_l3_devlink_param_set,
+	.port_get_default_prio	= otto_qos_port_get_default_prio,
+	.port_set_default_prio	= otto_qos_port_set_default_prio,
+	.port_get_dscp_prio	= otto_qos_port_get_dscp_prio,
+	.port_add_dscp_prio	= otto_qos_port_add_dscp_prio,
+	.port_del_dscp_prio	= otto_qos_port_del_dscp_prio,
+	.port_get_apptrust	= otto_qos_port_get_apptrust,
+	.port_set_apptrust	= otto_qos_port_set_apptrust,
 };
 
 static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
