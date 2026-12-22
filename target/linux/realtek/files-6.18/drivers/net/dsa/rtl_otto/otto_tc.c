@@ -124,10 +124,11 @@ static bool otto_tc_rule_is_nft(const struct flow_rule *rule)
 
 static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 				   struct flow_rule *rule, struct rtl83xx_flow *flow,
-				   int ingress_port)
+				   int ingress_port, struct netlink_ext_ack *extack)
 {
 	struct flow_dissector *dissector = rule->match.dissector;
 	struct flow_match_control control;
+	bool l4_not_zero = false;
 	u64 supported_keys;
 	u8 ip_proto = 0;
 
@@ -351,6 +352,9 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		flow->rule.dport_m = match.mask->dst;
 		flow->rule.sport = match.key->src;
 		flow->rule.sport_m = match.mask->src;
+		/* tc finds no ports in a fragment. The PIE only knows those after the first. */
+		flow->rule.mask.not_first_frag = true;
+		l4_not_zero |= match.key->src || match.key->dst;
 	}
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ICMP)) {
@@ -362,6 +366,16 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			return -EOPNOTSUPP;
 		flow->rule.icmp_igmp = match.key->type << 8 | match.key->code;
 		flow->rule.icmp_igmp_m = match.mask->type << 8 | match.mask->code;
+		/* No type in a fragment either */
+		flow->rule.mask.not_first_frag = true;
+		l4_not_zero |= flow->rule.icmp_igmp;
+	}
+
+	/* What tc does not find is 0 for it, so a rule that takes 0 matches all fragments */
+	if (flow->rule.mask.not_first_frag && !flow->rule.key.not_first_frag && !l4_not_zero &&
+	    !otto_tc_rule_is_nft(rule)) {
+		NL_SET_ERR_MSG_MOD(extack, "for tc a match on 0 includes all IP fragments");
+		return -EOPNOTSUPP;
 	}
 
 	/* Linux takes the protocol from the IP header, which all fragments have. Without a
@@ -635,7 +649,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	if (err)
 		return err;
 
-	err = otto_tc_parse_flow_rule(priv, rule, flow, ingress_port);
+	err = otto_tc_parse_flow_rule(priv, rule, flow, ingress_port, f->common.extack);
 	if (err)
 		return err;
 
