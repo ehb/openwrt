@@ -28,8 +28,14 @@
 #include "otto_stats.h"
 #include "otto_tc.h"
 
-struct rtl83xx_flow {
+/* Ports that share a tc block or an nft chain get the same rule with one cookie */
+struct rtl83xx_flow_key {
 	unsigned long cookie;
+	unsigned long port;
+};
+
+struct rtl83xx_flow {
+	struct rtl83xx_flow_key key;
 	struct rhash_head node;
 	struct rcu_head rcu_head;
 	struct list_head redirect;	/* in tc_redirects, empty if it is none */
@@ -964,8 +970,8 @@ static void otto_tc_flow_mirror_put(struct otto_dsa_priv *priv, struct rtl83xx_f
 
 static const struct rhashtable_params tc_ht_params = {
 	.head_offset = offsetof(struct rtl83xx_flow, node),
-	.key_offset = offsetof(struct rtl83xx_flow, cookie),
-	.key_len = sizeof(((struct rtl83xx_flow *)0)->cookie),
+	.key_offset = offsetof(struct rtl83xx_flow, key),
+	.key_len = sizeof(struct rtl83xx_flow_key),
 	.automatic_shrinking = true,
 };
 
@@ -1059,7 +1065,7 @@ static int otto_tc_debug_snapshot(struct otto_dsa_priv *priv,
 			}
 			entry = &snapshot->entries[snapshot->count++];
 			entry->rule = flow->rule;
-			entry->cookie = flow->cookie;
+			entry->cookie = flow->key.cookie;
 			entry->chain_index = flow->chain_index;
 			entry->priority = flow->priority;
 		}
@@ -1768,6 +1774,7 @@ static int otto_tc_flow_ranges_check(struct otto_dsa_priv *priv, const struct rt
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 				    struct flow_cls_offload *f, int ingress_port)
 {
+	struct rtl83xx_flow_key key = { .cookie = f->cookie, .port = ingress_port };
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	struct otto_dsa_port *p = &priv->ports[ingress_port];
 	struct rtl83xx_flow *flow;
@@ -1811,7 +1818,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_unlock;
 	}
 
-	flow = rhashtable_lookup_fast(&priv->tc_ht, &f->cookie, tc_ht_params);
+	flow = rhashtable_lookup_fast(&priv->tc_ht, &key, tc_ht_params);
 	if (flow) {
 		dev_dbg(priv->dev, "cookie already offloaded\n");
 		err = -EEXIST;
@@ -1825,7 +1832,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_unlock;
 	}
 
-	flow->cookie = f->cookie;
+	flow->key = key;
 	flow->priv = priv;
 	flow->may_match_bcast = may_match_bcast;
 	flow->chain_index = f->common.chain_index;
@@ -1924,9 +1931,10 @@ out_unlock:
 	return err;
 }
 
-static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
+static int otto_tc_delete_flower(struct otto_dsa_priv *priv, int port,
 				 struct flow_cls_offload *cls_flower)
 {
+	struct rtl83xx_flow_key key = { .cookie = cls_flower->cookie, .port = port };
 	struct rtl83xx_flow *flow;
 	int err;
 
@@ -1940,7 +1948,7 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 		goto out_unlock;
 	}
 
-	flow = rhashtable_lookup_fast(&priv->tc_ht, &cls_flower->cookie, tc_ht_params);
+	flow = rhashtable_lookup_fast(&priv->tc_ht, &key, tc_ht_params);
 	if (!flow) {
 		err = -ENOENT;
 		goto out_unlock;
@@ -1972,9 +1980,10 @@ out_unlock:
 	return err;
 }
 
-static int otto_tc_stats_flower(struct otto_dsa_priv *priv,
+static int otto_tc_stats_flower(struct otto_dsa_priv *priv, int port,
 				struct flow_cls_offload *cls_flower)
 {
+	struct rtl83xx_flow_key key = { .cookie = cls_flower->cookie, .port = port };
 	u32 total_packets, new_packets = 0;
 	struct rtl83xx_flow *flow;
 	u64 lastused = 0;
@@ -1990,7 +1999,7 @@ static int otto_tc_stats_flower(struct otto_dsa_priv *priv,
 		goto out_unlock;
 	}
 
-	flow = rhashtable_lookup_fast(&priv->tc_ht, &cls_flower->cookie, tc_ht_params);
+	flow = rhashtable_lookup_fast(&priv->tc_ht, &key, tc_ht_params);
 	if (!flow) {
 		err = -ENOENT;
 		goto out_unlock;
@@ -2042,22 +2051,22 @@ static int otto_tc_pie_cls_flower_add(struct otto_dsa_priv *priv, int port,
 	return otto_tc_configure_flower(priv, cls, port);
 }
 
-static int otto_tc_pie_cls_flower_del(struct otto_dsa_priv *priv,
+static int otto_tc_pie_cls_flower_del(struct otto_dsa_priv *priv, int port,
 				      struct flow_cls_offload *cls, bool ingress)
 {
 	if (!ingress || !priv->pie->cls_flower)
 		return -ENOENT;
 
-	return otto_tc_delete_flower(priv, cls);
+	return otto_tc_delete_flower(priv, port, cls);
 }
 
-static int otto_tc_pie_cls_flower_stats(struct otto_dsa_priv *priv,
+static int otto_tc_pie_cls_flower_stats(struct otto_dsa_priv *priv, int port,
 					struct flow_cls_offload *cls, bool ingress)
 {
 	if (!ingress || !priv->pie->cls_flower)
 		return -ENOENT;
 
-	return otto_tc_stats_flower(priv, cls);
+	return otto_tc_stats_flower(priv, port, cls);
 }
 
 static const struct flow_action_entry *
@@ -2914,7 +2923,7 @@ int otto_tc_cls_flower_del(struct dsa_switch *ds, int port,
 	 * if none exists for this cookie, fall back to port rate policing.
 	 */
 	if (ingress) {
-		ret = otto_tc_pie_cls_flower_del(priv, cls, ingress);
+		ret = otto_tc_pie_cls_flower_del(priv, port, cls, ingress);
 		if (ret != -ENOENT)
 			return ret;
 
@@ -2966,7 +2975,7 @@ int otto_tc_cls_flower_stats(struct dsa_switch *ds, int port,
 	if (!ingress)
 		return 0;
 
-	ret = otto_tc_pie_cls_flower_stats(priv, cls, ingress);
+	ret = otto_tc_pie_cls_flower_stats(priv, port, cls, ingress);
 	if (ret == -ENOENT)
 		return 0;
 
