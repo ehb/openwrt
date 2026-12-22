@@ -32,6 +32,7 @@
 #include "otto_pie.h"
 #include "otto_qos.h"
 #include "otto_rma.h"
+#include "otto_sb.h"
 #include "otto_stats.h"
 #include "otto_stp.h"
 #include "otto_tc.h"
@@ -180,7 +181,7 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 
 	otto_qos_setup(ds);
 
-	return 0;
+	return otto_sb_setup(priv);
 }
 
 static int otto_dsa_93xx_setup(struct dsa_switch *ds)
@@ -612,6 +613,7 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
 	.setup			= otto_dsa_83xx_setup,
+	.teardown		= otto_sb_teardown,
 
 	.phylink_get_caps	= otto_mac_phylink_get_caps,
 
@@ -683,6 +685,13 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.port_del_dscp_prio	= otto_qos_port_del_dscp_prio,
 	.port_get_apptrust	= otto_qos_port_get_apptrust,
 	.port_set_apptrust	= otto_qos_port_set_apptrust,
+
+	.devlink_sb_pool_get		= otto_sb_pool_get,
+	.devlink_sb_port_pool_get	= otto_sb_port_pool_get,
+	.devlink_sb_tc_pool_bind_get	= otto_sb_tc_pool_bind_get,
+	.devlink_sb_occ_max_clear	= otto_sb_occ_max_clear,
+	.devlink_sb_occ_port_pool_get	= otto_sb_occ_port_pool_get,
+	.devlink_sb_occ_tc_port_bind_get = otto_sb_occ_tc_port_bind_get,
 };
 
 static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
@@ -1018,6 +1027,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	priv->pie = r->pie;
 	priv->qos = r->qos;
 	priv->rma = r->rma;
+	priv->sb = r->sb;
 	priv->stats = r->stats;
 	priv->storm = r->storm;
 	priv->stp = r->stp;
@@ -1260,6 +1270,7 @@ static const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.qos = &otto_qos_838x_cfg,
 	.stats = &otto_stats_838x_cfg,
 	.rma = &otto_rma_838x_cfg,
+	.sb = &otto_sb_838x_cfg,
 	.stp = &otto_stp_838x_cfg,
 	.tc = &otto_tc_838x_cfg,
 	.vlan = &otto_vlan_838x_cfg,

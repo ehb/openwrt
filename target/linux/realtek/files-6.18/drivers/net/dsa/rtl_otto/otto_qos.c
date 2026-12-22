@@ -480,6 +480,26 @@ static void otto_qos_838x_set_fc_thresholds(struct otto_dsa_priv *priv)
 			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 1));
 }
 
+int otto_qos_838x_queue_threshold_get(struct otto_dsa_priv *priv, int port, int queue, u32 *pages)
+{
+	u32 set, val;
+	int err;
+
+	err = regmap_read(priv->map, RTL838X_FC_P_EGR_THR(port), &val);
+	if (err)
+		return err;
+
+	set = (val >> ((port & 0xf) << 1)) & 3;
+	err = regmap_read(priv->map, RTL838X_FC_Q_EGR_DROP_THR(set, queue), &val);
+	if (err)
+		return err;
+
+	*pages = queue & 1 ? FIELD_GET(RTL838X_FC_Q_EGR_DROP_THR_ODD, val) :
+			     FIELD_GET(RTL838X_FC_Q_EGR_DROP_THR_EVEN, val);
+
+	return 0;
+}
+
 /* The table for the inner tag, two on RTL93xx for CFI 0 and 1, is followed by those for the outer
  * tag with DEI 0 and 1. After reset they swap PCP 0 and 1.
  */
