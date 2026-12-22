@@ -22,6 +22,10 @@
 #include "otto_lag.h"
 #include "otto_dsa.h"
 
+/* Where a database has an address, if not 0: on a port, plus 1, or on a LAG */
+#define OTTO_FDB_DEST_PORT(port)	((port) + 1)
+#define OTTO_FDB_DEST_LAG(group)	(BIT(7) | (group))
+
 /* What keeps an L2 entry in the table besides the switch: the bridge that
  * added it, a local VLAN upper, and the routes forwarding through it. A key
  * has one record at most, at the L2 index it was last claimed at. Look it up
@@ -37,7 +41,8 @@ struct otto_l2_hold {
 	u64 gen;
 	int row;
 	unsigned int routes;
-	bool fdb;
+	bool fdb;	/* A database has the address, so one of these is set */
+	u8 dest[OTTO_DSA_MAX_BRIDGES];	/* Where, by otto_fdb_db_num() */
 	u16 vlan_mac_vid;	/* Zero when no VLAN upper holds this row */
 	bool seen;	/* Found in the current VLAN upper scan */
 };
@@ -457,29 +462,12 @@ void otto_fdb_port_nexthops_unpin(struct otto_dsa_priv *priv, int port)
 	}
 }
 
-/* Does another database still need a host entry that @db gives up? Standalone
- * ports share VID 0. All databases share the entries of any other VID, and
- * dsa_fdb_present_in_other_db() compares only databases of one type.
+/* Databases can share an entry. A bridge goes by its number here, they start at
+ * 1, and all standalone ports together are 0.
  */
-static bool otto_fdb_host_still_held(struct dsa_switch *ds, int port,
-				     const unsigned char *addr, u16 vid,
-				     struct dsa_db db)
+static unsigned int otto_fdb_db_num(const struct dsa_db *db)
 {
-	struct dsa_db other = {};
-
-	if (!dsa_is_cpu_port(ds, port) || (!vid && db.type != DSA_DB_PORT))
-		return false;
-
-	if (dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
-		return true;
-
-	if (!vid)
-		return false;
-
-	/* A database that equals none: bridge numbers start at 1, dp is set */
-	other.type = db.type == DSA_DB_PORT ? DSA_DB_BRIDGE : DSA_DB_PORT;
-
-	return dsa_fdb_present_in_other_db(ds, port, addr, vid, other);
+	return db->type == DSA_DB_BRIDGE ? db->bridge.num : 0;
 }
 
 /* An address of a standalone port, which DSA enters without a VID */
@@ -573,33 +561,30 @@ static int otto_fdb_add_failed(struct otto_dsa_priv *priv, int port, const unsig
 	return otto_fdb_missing_add(priv, ether_addr_to_u64(addr), db->dp->index);
 }
 
-/* A static entry on @port, or on LAG @lag_group unless that is negative */
-static int otto_fdb_add(struct dsa_switch *ds, int port, int lag_group,
-			const unsigned char *addr, u16 vid, const struct dsa_db db)
+/* A static entry for database @num. RTL83xx names a member of a LAG, which stands
+ * for all of them. Where databases share the entry the last one decides.
+ */
+static int otto_fdb_static_add(struct otto_dsa_priv *priv, unsigned int num, u8 dest,
+			       u64 mac, u16 hw_vid)
 {
-	u64 seed, mac = ether_addr_to_u64(addr);
-	struct otto_dsa_priv *priv = ds->priv;
-	struct otto_l2_hold *h;
+	int lag_group = dest & OTTO_FDB_DEST_LAG(0) ? dest ^ OTTO_FDB_DEST_LAG(0) : -1;
+	int port = lag_group < 0 ? dest - 1 : priv->lag_primary[lag_group];
+	u64 seed = priv->l2->hash_seed(mac, hw_vid);
 	struct otto_l2_entry e = {};
+	struct otto_l2_hold *h;
 	int idx;
-	u16 hw_vid;
 
-	guard(mutex)(&priv->reg_mutex);
+	lockdep_assert_held(&priv->reg_mutex);
 
-	/* RTL83xx name a member of the LAG, which stands for all of them */
-	if (lag_group >= 0)
-		port = priv->lag_primary[lag_group];
-
-	hw_vid = otto_vlan_db_vid(priv, &db, vid);
-	seed = priv->l2->hash_seed(mac, hw_vid);
 	idx = otto_l2_find_slot(priv, seed, &e);
 	if (idx < 0)
-		return otto_fdb_add_failed(priv, port, addr, vid, &db, idx);
+		return idx;
 
 	h = otto_fdb_hold_claim(priv, idx, seed);
 	if (IS_ERR(h))
-		return otto_fdb_add_failed(priv, port, addr, vid, &db, PTR_ERR(h));
+		return PTR_ERR(h);
 	h->fdb = true;
+	h->dest[num] = dest;
 
 	/* Routes forwarding through this entry to another port would follow it
 	 * to this one. Those of a port that is alone trap when they are placed
@@ -615,9 +600,6 @@ static int otto_fdb_add(struct dsa_switch *ds, int port, int lag_group,
 
 	otto_l2_write(priv, idx, &e);
 
-	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
-		otto_fdb_missing_del(priv, mac, U64_MAX);
-
 	return 0;
 }
 
@@ -625,14 +607,33 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
 {
-	return otto_fdb_add(ds, port, -1, addr, vid, db);
+	struct otto_dsa_priv *priv = ds->priv;
+	u64 mac = ether_addr_to_u64(addr);
+	int err;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	err = otto_fdb_static_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac,
+				  otto_vlan_db_vid(priv, &db, vid));
+	if (err)
+		return otto_fdb_add_failed(priv, port, addr, vid, &db, err);
+
+	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
+		otto_fdb_missing_del(priv, mac, U64_MAX);
+
+	return 0;
 }
 
 int otto_fdb_lag_add(struct dsa_switch *ds, struct dsa_lag lag,
 		     const unsigned char *addr, u16 vid,
 		     const struct dsa_db db)
 {
-	return otto_fdb_add(ds, -1, lag.id - 1, addr, vid, db);
+	struct otto_dsa_priv *priv = ds->priv;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	return otto_fdb_static_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_LAG(lag.id - 1),
+				   ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
 }
 
 /* The static entries of a LAG on RTL83xx name member @old, which stops
@@ -690,18 +691,35 @@ static void otto_fdb_static_put(struct otto_dsa_priv *priv, struct otto_l2_hold 
 	otto_fdb_hold_put(priv, h);
 }
 
-static void otto_fdb_static_del(struct otto_dsa_priv *priv, u64 mac, u16 hw_vid)
+/* Database @num gives up its entry. If another one has the address, that is
+ * where the entry goes.
+ */
+static void otto_fdb_static_drop(struct otto_dsa_priv *priv, struct otto_l2_hold *h,
+				 unsigned int num, u64 mac, u16 hw_vid)
 {
-	struct otto_l2_hold *h;
-
-	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(mac, hw_vid));
-	if (!h)
-		return;
+	h->dest[num] = 0;
+	for (num = 0; num < OTTO_DSA_MAX_BRIDGES; num++) {
+		if (h->dest[num]) {
+			otto_fdb_static_add(priv, num, h->dest[num], mac, hw_vid);
+			return;
+		}
+	}
 	h->fdb = false;
 
 	if (h->vlan_mac_vid)
 		otto_fdb_vlan_macs_changed(priv);
 	otto_fdb_static_put(priv, h);
+}
+
+/* The bridge may have moved the address to another place before it deletes it at @dest */
+static void otto_fdb_static_del(struct otto_dsa_priv *priv, unsigned int num, u8 dest,
+				u64 mac, u16 hw_vid)
+{
+	struct otto_l2_hold *h;
+
+	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(mac, hw_vid));
+	if (h && h->dest[num] == dest)
+		otto_fdb_static_drop(priv, h, num, mac, hw_vid);
 }
 
 int otto_fdb_port_del(struct dsa_switch *ds, int port,
@@ -718,10 +736,13 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	if (otto_fdb_is_standalone_host(priv, port, vid, &db))
 		otto_fdb_missing_del(priv, mac, BIT_ULL(db.dp->index));
 
-	if (otto_fdb_host_still_held(ds, port, addr, vid, db))
+	/* DSA knows which of the standalone ports have it */
+	if (dsa_is_cpu_port(ds, port) && db.type == DSA_DB_PORT &&
+	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
 		return 0;
 
-	otto_fdb_static_del(priv, mac, otto_vlan_db_vid(priv, &db, vid));
+	otto_fdb_static_del(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac,
+			    otto_vlan_db_vid(priv, &db, vid));
 
 	return 0;
 }
@@ -734,7 +755,8 @@ int otto_fdb_lag_del(struct dsa_switch *ds, struct dsa_lag lag,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	otto_fdb_static_del(priv, ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
+	otto_fdb_static_del(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_LAG(lag.id - 1),
+			    ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
 
 	return 0;
 }
