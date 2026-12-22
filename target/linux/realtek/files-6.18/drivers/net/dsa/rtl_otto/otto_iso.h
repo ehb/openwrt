@@ -9,6 +9,8 @@ struct net_device;
 struct otto_dsa_priv;
 
 struct otto_iso_cfg {
+	/* The mask of the ingress port applies to routed frames as well */
+	bool masks_routes;
 	u32 src_port_filter;	/* one bit per port */
 
 	void (*disable)(struct otto_dsa_priv *priv, int source, int dest);
@@ -25,6 +27,8 @@ extern const struct otto_iso_cfg otto_iso_931x_cfg;
 u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port);
 
 /* Caller must hold priv->reg_mutex. */
+void otto_iso_port_set(struct otto_dsa_priv *priv, int port);
+void otto_iso_lag_changed(struct otto_dsa_priv *priv, u64 ports);
 void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 				 const struct net_device *bridge_dev, bool join);
 

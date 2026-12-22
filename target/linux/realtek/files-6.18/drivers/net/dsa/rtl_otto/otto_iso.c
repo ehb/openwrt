@@ -10,6 +10,7 @@
 #include "otto_dsa.h"
 #include "otto_iso.h"
 #include "otto_l3.h"
+#include "otto_lag.h"
 
 #define RTL838X_L2_IGR_P_FLTR			(0x3354)
 #define RTL838X_PORT_ISO_CTRL(port)		(0x4100 + ((port) << 2))
@@ -27,6 +28,45 @@ static void otto_iso_src_port_filter_set(struct otto_dsa_priv *priv, int port, b
 
 	regmap_write_bits(priv->map, priv->iso->src_port_filter + port / 32 * 4,
 			  bit, enable ? bit : 0);
+}
+
+/* The ports the switch lets @port send to. A LAG in no bridge can route from
+ * one of its VLANs to another, and the frame leaves through any member. The
+ * switch sends no bridged frame back to the LAG it came from.
+ */
+static u64 otto_iso_port_mask(struct otto_dsa_priv *priv, int port)
+{
+	struct otto_dsa_port *p = &priv->ports[port];
+	int group;
+
+	if (!priv->iso->masks_routes || p->bridged)
+		return p->pm;
+
+	group = otto_lag_find_group_from_port(priv, port);
+
+	return group < 0 ? p->pm : p->pm | priv->lags_port_members[group];
+}
+
+void otto_iso_port_set(struct otto_dsa_priv *priv, int port)
+{
+	if (priv->ports[port].enable)
+		priv->iso->set(priv, port, otto_iso_port_mask(priv, port));
+}
+
+/* @ports joined or left a LAG, or are its other members */
+void otto_iso_lag_changed(struct otto_dsa_priv *priv, u64 ports)
+			  __must_hold(&priv->reg_mutex)
+{
+	struct dsa_port *dp;
+
+	if (!priv->iso->masks_routes)
+		return;
+
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		if (ports & BIT_ULL(dp->index))
+			otto_iso_port_set(priv, dp->index);
+
+	otto_l3_isolation_changed(priv);
 }
 
 void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
@@ -61,8 +101,7 @@ void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 			other_p->pm &= ~BIT_ULL(port);
 		}
 
-		if (other_p->enable)
-			priv->iso->set(priv, other_port, other_p->pm);
+		otto_iso_port_set(priv, other_port);
 	}
 
 	/* An isolated port gets nothing back from itself in Linux either */
@@ -72,9 +111,7 @@ void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
 	otto_iso_src_port_filter_set(priv, port, !hairpin);
 
 	p->pm = port_mask;
-
-	if (p->enable)
-		priv->iso->set(priv, port, port_mask);
+	otto_iso_port_set(priv, port);
 
 	otto_l3_isolation_changed(priv);
 }
@@ -86,7 +123,8 @@ void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
  * an isolated port when @port is isolated too, otto_iso_update_port_member().
  * The switch moves a learnt gateway to another port of its bridge without the
  * driver hearing of it, so for a bridge port this holds for all enabled ports
- * of the bridge. A port that is not enabled receives nothing and is left out.
+ * of the bridge, and for a member of a LAG in no bridge for all members. A port
+ * that is not enabled receives nothing and is left out.
  */
 u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
 {
@@ -94,6 +132,7 @@ u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
 	struct dsa_port *dp;
 	u64 targets = BIT_ULL(port);
 	u64 blocked = 0;
+	int group;
 
 	/* The masks change under reg_mutex, and a u64 is two loads on these CPUs */
 	guard(mutex)(&priv->reg_mutex);
@@ -106,11 +145,15 @@ u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
 			    priv->ports[dp->index].bridge_dev == br)
 				targets |= BIT_ULL(dp->index);
 
+	group = br ? -ENOENT : otto_lag_find_group_from_port(priv, port);
+	if (group >= 0)
+		targets |= priv->lags_port_members[group];
+
 	dsa_switch_for_each_user_port(dp, priv->ds) {
-		struct otto_dsa_port *p = &priv->ports[dp->index];
 		u64 others = targets & ~BIT_ULL(dp->index);
 
-		if (p->enable && (p->pm & others) != others)
+		if (priv->ports[dp->index].enable &&
+		    (otto_iso_port_mask(priv, dp->index) & others) != others)
 			blocked |= BIT_ULL(dp->index);
 	}
 
@@ -309,6 +352,7 @@ static void otto_iso_931x_disable(struct otto_dsa_priv *priv, int source, int de
 }
 
 const struct otto_iso_cfg otto_iso_838x_cfg = {
+	.masks_routes = true,
 	.src_port_filter = RTL838X_L2_IGR_P_FLTR,
 
 	.disable = otto_iso_838x_disable,
@@ -318,6 +362,7 @@ const struct otto_iso_cfg otto_iso_838x_cfg = {
 };
 
 const struct otto_iso_cfg otto_iso_839x_cfg = {
+	.masks_routes = true,
 	.src_port_filter = RTL839X_L2_IGR_P_FLTR,
 
 	.disable = otto_iso_839x_disable,
