@@ -282,7 +282,11 @@ static int otto_dsa_set_ageing_time(struct dsa_switch *ds, unsigned int msec)
 {
 	struct otto_dsa_priv *priv = ds->priv;
 
-	return priv->l2->set_ageing_time(priv, msec);
+	/* A bridge with an ageing time of 0 floods all frames. The register
+	 * takes 0 for no ageing at all, so forget the addresses as soon as
+	 * possible instead.
+	 */
+	return priv->l2->set_ageing_time(priv, max(msec, 1000U));
 }
 
 /* On a locked port, trap frames with an unknown source address to the CPU, so that
