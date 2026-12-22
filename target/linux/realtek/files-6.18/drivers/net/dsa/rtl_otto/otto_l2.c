@@ -135,7 +135,7 @@ int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
  * forwards the miss whatever DSA asks for: the bridge keeps its ports
  * promiscuous as soon as more than one of them learns, and the bridge MAC is
  * a static CPU-port FDB row from assisted learning. The CPU only gets a copy
- * if the bridge has a port that the switch cannot reach.
+ * where Linux has a use for the frame, see otto_fdb_vlan_macs_work().
  */
 void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 {

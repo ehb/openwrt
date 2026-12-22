@@ -24,6 +24,7 @@
 #include "otto_led.h"
 #include "otto_mac.h"
 #include "otto_mirror.h"
+#include "otto_netlink.h"
 #include "otto_pie.h"
 #include "otto_qos.h"
 #include "otto_rma.h"
@@ -114,7 +115,7 @@ struct otto_dsa_port {
 	bool vlan_filtering:1;
 	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
 	bool host_uc_flood;	/* protected by uc_lm_lock */
-	bool uc_copy;		/* protected by uc_lm_lock, the bridge has a foreign port */
+	bool uc_copy;		/* protected by uc_lm_lock, Linux needs unknown unicast */
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
 	unsigned long rate_police_egress;
@@ -492,6 +493,9 @@ struct otto_dsa_priv {
 	 * periodically.
 	 */
 	struct mutex counters_lock;
+
+	struct otto_netlink link_nl;	/* tells of changed device flags */
+	struct work_struct link_work;
 
 	struct notifier_block vlan_mac_nb;
 	struct notifier_block vlan_mac_fdb_nb;
