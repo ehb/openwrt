@@ -15,6 +15,7 @@
 #include <linux/regmap.h>
 #include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
+#include <net/addrconf.h>
 #include <net/ipv6.h>
 #include <net/switchdev.h>
 
@@ -454,11 +455,49 @@ static bool otto_l3pie_row_is_safe(struct otto_dsa_priv *priv, int idx,
 	       otto_l3pie_prefix_contains(second, want);
 }
 
+/* The largest packet Linux forwards out of @dev. IPv6 has an MTU of its own for
+ * each device, set by sysctl or a router advertisement.
+ */
+static unsigned int otto_l3_dev_mtu(const struct net_device *dev, bool ipv6)
+{
+	const struct inet6_dev *idev = ipv6 ? __in6_dev_get(dev) : NULL;
+	unsigned int mtu = READ_ONCE(dev->mtu);
+
+	return idev ? min_t(unsigned int, mtu, READ_ONCE(idev->cnf.mtu6)) : mtu;
+}
+
+/* The ingress ports whose packets a route leaves to the CPU: those isolation
+ * would drop the routed frame from, and those with a larger MTU than the device
+ * the route goes out of. The switch forwards a packet whatever its size, where
+ * Linux fragments it or answers that it is too big. A host that sends more than
+ * the MTU of its port is not caught: the switch has one length limit for all
+ * ports, which fits the largest MTU of them.
+ */
+static u64 otto_l3pie_ingress_blocked(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *r)
+{
+	u64 blocked = otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.fdb.port);
+	const struct net_device *dev;
+	struct dsa_port *dp;
+	unsigned int mtu;
+
+	guard(rcu)();
+	dev = dev_get_by_index_rcu(&init_net, r->gw_ifindex);
+	if (!dev)
+		return blocked;
+
+	mtu = otto_l3_dev_mtu(dev, r->attr.type == ROUTE_TYPE_IP6UC);
+	dsa_switch_for_each_user_port(dp, ctrl->priv->ds)
+		if (dp->user && READ_ONCE(dp->user->mtu) > mtu)
+			blocked |= BIT_ULL(dp->index);
+
+	return blocked;
+}
+
 /* The prefix rows of an RTL838x or RTL839x are pairs of the PIE rules L3
  * keeps for itself. The first rule matches the destination prefix. One that
  * forwards points at the gateway's L2 entry, which names the ROUTING row
- * holding the gateway's MAC, and leaves out the ingress ports isolation would
- * drop the routed frame from. One that traps redirects to the CPU port, and
+ * holding the gateway's MAC, and leaves out the ingress ports that
+ * otto_l3pie_ingress_blocked() names. One that traps redirects to the CPU port, and
  * only frames addressed to one of the switch's MACs (SWITCHMAC): a frame for
  * another station with the same destination goes its way. The second rule
  * traps what the first left out, so that it reaches the CPU instead of a
@@ -510,7 +549,7 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 			pr.fwd_act = PIE_ACT_ROUTE_UC;
 			pr.fwd_data = rt->nh.fdb.l2_id;
 			/* An SPM of 0 under the mask: the ingress port is not one of them */
-			pr.spm_m = otto_iso_83xx_ingress_blocked(priv, rt->nh.fdb.port);
+			pr.spm_m = otto_l3pie_ingress_blocked(ctrl, rt);
 			if (!pr.spm_m)
 				trap = (struct pie_rule){};
 		} else {
@@ -1140,8 +1179,8 @@ static int otto_l3pie_gate_sync(struct otto_l3_ctrl *ctrl)
 	return err ?: shut;
 }
 
-/* A forwarding PIE rule leaves out the ports that cannot reach every port its
- * gateway may be on; write those whose set has changed again, and the tag gate.
+/* A forwarding PIE rule leaves out some ports, see otto_l3pie_ingress_blocked().
+ * Write those whose set has changed again, and the tag gate.
  */
 static void otto_l3pie_isolation_work(struct work_struct *work)
 {
@@ -1172,8 +1211,7 @@ static void otto_l3pie_isolation_work(struct work_struct *work)
 			continue;
 		}
 
-		if (r->ingress_blocked !=
-		    otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.fdb.port))
+		if (r->ingress_blocked != otto_l3pie_ingress_blocked(ctrl, r))
 			err = otto_l3_route_rewrite(ctrl, r) ?: err;
 	}
 	mutex_unlock(&ctrl->resource_lock);

@@ -1248,8 +1248,8 @@ static void otto_l3_bridge_work_do(struct work_struct *work)
 }
 
 /* Write the routes again whose PIE rule leaves out other ports now, as a port
- * joined or left a bridge, changed BR_ISOLATED, or came up or went down. Only
- * queues the work, so it may be called with reg_mutex held.
+ * joined or left a bridge, changed BR_ISOLATED, or came up or went down, or an
+ * MTU changed. Only queues the work, so it may be called with reg_mutex held.
  */
 void otto_l3_isolation_changed(struct otto_dsa_priv *priv)
 {
@@ -2738,9 +2738,10 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 		return NOTIFY_DONE;
 
 	/* A VLAN upper or a bridge coming up or going down, or a port joining
-	 * a LAG, changes what the tag gate lets through
+	 * a LAG, changes what the tag gate lets through, and an MTU which ports
+	 * a route leaves to the CPU
 	 */
-	if (event == NETDEV_CHANGEUPPER ||
+	if (event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEMTU ||
 	    ((is_vlan_dev(dev) || netif_is_bridge_master(dev)) &&
 	     (event == NETDEV_UP || event == NETDEV_DOWN)))
 		otto_l3_isolation_changed(ctrl->priv);
