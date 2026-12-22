@@ -15,6 +15,7 @@
 #include "otto_fdb.h"
 #include "otto_l3pie.h"
 #include "otto_l3tbl.h"
+#include "otto_netlink.h"
 
 struct seq_file;
 struct socket;
@@ -255,7 +256,7 @@ struct otto_l3_ctrl {
 	struct work_struct fwd_report_work;	/* logs the state once at probe */
 	bool v4_sysctl_off;	/* because of the forwarding sysctls */
 	bool v6_sysctl_off;
-	struct socket *netconf_sock;	/* tells of netconf changes */
+	struct otto_netlink netconf;	/* tells of netconf changes */
 	struct work_struct fwd_work;	/* reads the forwarding sysctls again */
 	bool route_offload;	/* requested: ordinary routes forward in hardware */
 	bool fasttrack;	/* only flowtable rules may forward in hardware */
