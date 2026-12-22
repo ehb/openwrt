@@ -954,6 +954,19 @@ static bool otto_fdb_bridge_has_vid(struct dsa_switch *ds, struct net_device *br
 	return false;
 }
 
+/* Whether somebody wants all frames of the bridge or of this port of it, for example a
+ * packet capture on them or on a VLAN device on top. DSA cannot tell, as the bridge has
+ * made its ports promiscuous already. That request does not count, nor does the one of a
+ * bridge with more addresses in its list, which are in the L2 table.
+ */
+static bool otto_fdb_port_promisc(struct dsa_port *dp, const struct net_device *br)
+{
+	const struct net_device *brport = dsa_port_to_bridge_port(dp);
+
+	return br->promiscuity > br->uc_promisc ||
+	       brport->promiscuity > br_port_flag_is_set(brport, BR_PROMISC);
+}
+
 /* Linux floods unknown unicast to the bridge ports that the switch cannot reach,
  * such as a WLAN, a tunnel or a LAG that is not offloaded, so it needs a copy.
  * The switch has one setting per port for that, not per VLAN: a port that shares
@@ -992,7 +1005,8 @@ static void otto_fdb_uc_copy_sync(struct otto_dsa_priv *priv, struct net_device 
 				break;
 
 		scoped_guard(spinlock_bh, &priv->uc_lm_lock)
-			priv->ports[dp->index].uc_copy = vid < VLAN_N_VID;
+			priv->ports[dp->index].uc_copy = vid < VLAN_N_VID ||
+							 otto_fdb_port_promisc(dp, br);
 		otto_l2_port_sync_uc_lm(priv, dp->index);
 	}
 }
@@ -1098,6 +1112,17 @@ void otto_fdb_vlan_macs_changed(struct otto_dsa_priv *priv)
 	mod_delayed_work(system_long_wq, &priv->vlan_mac_work, 0);
 }
 
+/* Only such a message tells that a device became promiscuous, or that the bridge itself
+ * has another PVID
+ */
+static void otto_fdb_link_work(struct work_struct *work)
+{
+	struct otto_dsa_priv *priv = container_of(work, struct otto_dsa_priv, link_work);
+
+	otto_netlink_drain(&priv->link_nl);
+	otto_fdb_vlan_macs_changed(priv);
+}
+
 static int otto_fdb_vlan_mac_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct otto_dsa_priv *priv = container_of(nb, struct otto_dsa_priv, vlan_mac_nb);
@@ -1174,10 +1199,18 @@ int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv)
 	if (err)
 		goto err_mac_nb;
 
+	INIT_WORK(&priv->link_work, otto_fdb_link_work);
+	err = otto_netlink_open(&priv->link_nl, priv->wq, &priv->link_work,
+				BIT(RTNLGRP_LINK - 1));
+	if (err)
+		goto err_obj_nb;
+
 	enable_delayed_work(&priv->vlan_mac_work);
 	otto_fdb_vlan_macs_changed(priv);
 	return 0;
 
+err_obj_nb:
+	unregister_switchdev_blocking_notifier(&priv->vlan_obj_nb);
 err_mac_nb:
 	unregister_netdevice_notifier(&priv->vlan_mac_nb);
 err_fdb_nb:
@@ -1188,6 +1221,8 @@ err_fdb_nb:
 
 void otto_fdb_vlan_macs_stop(struct otto_dsa_priv *priv)
 {
+	disable_work_sync(&priv->link_work);
+	otto_netlink_close(&priv->link_nl);
 	unregister_switchdev_blocking_notifier(&priv->vlan_obj_nb);
 	unregister_netdevice_notifier(&priv->vlan_mac_nb);
 	unregister_switchdev_notifier(&priv->vlan_mac_fdb_nb);
