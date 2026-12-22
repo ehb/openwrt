@@ -871,7 +871,7 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 	if (h && h->seen)
 		return 0;
 
-	if (otto_fdb_on_port(priv, br, addr, vid))
+	if (otto_fdb_on_port(priv, br, addr, otto_vlan_user_vid(priv, vid)))
 		return otto_fdb_copy_keep(priv, br, addr);
 
 	priv->vlan->tables_read(vid, &info);
@@ -1091,7 +1091,7 @@ static void otto_fdb_uc_copy_sync(struct otto_dsa_priv *priv, struct net_device 
  * uppers only those with another address need an entry for it.
  */
 static bool otto_fdb_upper_macs_keep(struct otto_dsa_priv *priv, struct net_device *br,
-				     struct net_device *dev, u16 proto)
+				     unsigned int num, struct net_device *dev, u16 proto)
 {
 	struct net_device *upper;
 	struct list_head *iter;
@@ -1110,6 +1110,7 @@ static bool otto_fdb_upper_macs_keep(struct otto_dsa_priv *priv, struct net_devi
 		if (dev == br && !otto_fdb_bridge_has_vid(priv->ds, br, vid))
 			continue;
 
+		vid = otto_vlan_bridge_vid(priv, num, vid);
 		if (dev != br || !ether_addr_equal(upper->dev_addr, br->dev_addr))
 			retry |= otto_fdb_addr_keep(priv, br, upper->dev_addr, vid);
 		retry |= otto_fdb_uc_list_keep(priv, br, upper, vid);
@@ -1126,6 +1127,7 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 	struct list_head *iter;
 	struct dsa_port *dp;
 	bool retry = false;
+	unsigned int num;
 	u16 proto, vid;
 	bool first;
 
@@ -1136,6 +1138,7 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 		if (!br)
 			continue;
 
+		num = dsa_port_bridge_num_get(dp);
 		first = otto_fdb_first_bridge_port(priv->ds, dp, br);
 		if (first)
 			otto_fdb_uc_copy_sync(priv, br);
@@ -1144,7 +1147,7 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 			/* All frames are looked up in the VID of the bridge, also those
 			 * for the VLAN uppers of the port
 			 */
-			vid = priv->bridge_vid[dsa_port_bridge_num_get(dp)];
+			vid = otto_vlan_bridge_vid(priv, num, 0);
 			retry |= otto_fdb_uc_list_keep(priv, br, dp->user, vid);
 			if (first)
 				retry |= otto_fdb_uc_list_keep(priv, br, br, vid);
@@ -1154,15 +1157,16 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 		if (!first || br_vlan_get_proto(br, &proto))
 			continue;
 
-		retry |= otto_fdb_upper_macs_keep(priv, br, br, proto);
+		retry |= otto_fdb_upper_macs_keep(priv, br, num, br, proto);
 		netdev_for_each_lower_dev(br, lower, iter) {
 			if (dsa_tree_offloads_bridge_port(priv->ds->dst, lower))
-				retry |= otto_fdb_upper_macs_keep(priv, br, lower, proto);
+				retry |= otto_fdb_upper_macs_keep(priv, br, num, lower, proto);
 		}
 
 		/* The bridge itself receives in its PVID */
 		if (!br_vlan_get_pvid(br, &vid) && otto_fdb_bridge_has_vid(priv->ds, br, vid))
-			retry |= otto_fdb_uc_list_keep(priv, br, br, vid);
+			retry |= otto_fdb_uc_list_keep(priv, br, br,
+						       otto_vlan_bridge_vid(priv, num, vid));
 	}
 	otto_fdb_vlan_macs_prune(priv);
 
@@ -1328,8 +1332,7 @@ int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		if (e.port != port && e.port != priv->r->port_ignore)
 			continue;
 
-		err = cb(e.mac, e.rvid < OTTO_VLAN_RSV_START ? e.rvid : 0,
-			 e.is_static, data);
+		err = cb(e.mac, otto_vlan_user_vid(priv, e.rvid), e.is_static, data);
 		if (err)
 			return err;
 	}
