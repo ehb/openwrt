@@ -30,6 +30,7 @@
 #include "otto_mirror.h"
 #include "otto_dsa.h"
 #include "otto_pie.h"
+#include "otto_ptp.h"
 #include "otto_qos.h"
 #include "otto_rma.h"
 #include "otto_sb.h"
@@ -1270,6 +1271,12 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	/* The error path cancels it even if setup() never queued it */
 	INIT_DELAYED_WORK(&priv->counters_work, otto_stats_poll_counters);
 
+	err = otto_ptp_init(priv);
+	if (err) {
+		dev_err(dev, "Error setting up the PTP clock: %d\n", err);
+		goto err_register_switch;
+	}
+
 	err = dsa_register_switch(priv->ds);
 	if (err) {
 		dev_err(dev, "Error registering switch: %d\n", err);
@@ -1349,6 +1356,7 @@ err_register_l3:
 	dsa_unregister_switch(priv->ds);
 err_register_switch:
 	cancel_delayed_work_sync(&priv->counters_work);
+	otto_ptp_exit(priv);
 	otto_tc_cleanup(priv);
 	destroy_workqueue(priv->wq);
 
@@ -1382,6 +1390,7 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 		free_irq(priv->link_state_irq, priv->ds);
 	dsa_unregister_switch(priv->ds);
 
+	otto_ptp_exit(priv);
 	otto_tc_cleanup(priv);
 
 	destroy_workqueue(priv->wq);
@@ -1397,6 +1406,7 @@ static const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.imr_port_link_sts_chg = RTL838X_IMR_PORT_LINK_STS_CHG,
 	.imr_glb = RTL838X_IMR_GLB,
 	.port_ignore = 0x1f,
+	.ptp_ports = GENMASK_ULL(15, 8) | BIT_ULL(24) | BIT_ULL(26),
 
 	.iso = &otto_iso_838x_cfg,
 	.l2 = &otto_l2_838x_cfg,

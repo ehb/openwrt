@@ -12,3 +12,13 @@ config NET_DSA_OTTO_LEDS
 	def_bool y
 	depends on NET_DSA_RTL83XX
 	depends on LEDS_CLASS=y || LEDS_CLASS=NET_DSA_RTL83XX
+
+config NET_DSA_RTL83XX_PTP
+	bool "PTP support for Realtek RTL838x"
+	depends on (NET_DSA_RTL83XX = y && PTP_1588_CLOCK = y) || \
+		   (NET_DSA_RTL83XX = m && PTP_1588_CLOCK)
+	help
+	  Say Y to enable the PTP hardware clock of Realtek RTL838x switches
+	  and hardware timestamps on the ports that support them. Receiving
+	  frames costs a little more CPU time then, since each one is checked
+	  for a PTP header.

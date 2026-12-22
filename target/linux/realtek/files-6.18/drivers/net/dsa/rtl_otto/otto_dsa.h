@@ -26,6 +26,7 @@
 #include "otto_mirror.h"
 #include "otto_netlink.h"
 #include "otto_pie.h"
+#include "otto_ptp.h"
 #include "otto_qos.h"
 #include "otto_rma.h"
 #include "otto_sb.h"
@@ -370,6 +371,7 @@ struct otto_dsa_cfg {
 	int imr_glb;
 	u8 cpu_port;
 	u8 port_ignore;
+	u64 ptp_ports;	/* have a PTP register block, in this order */
 
 	const struct otto_iso_cfg *iso;
 	const struct otto_l2_cfg *l2;
@@ -427,6 +429,7 @@ struct otto_dsa_priv {
 	bool flow_pie_reserved;
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;
+	struct otto_ptp *ptp;	/* NULL without a PTP clock */
 
 	/** @lags_port_members: Port (bit) is part of a specific LAG */
 	u64 lags_port_members[MAX_LAGS];
