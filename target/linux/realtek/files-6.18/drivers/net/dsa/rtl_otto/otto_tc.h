@@ -37,6 +37,8 @@ struct otto_tc_cfg {
 				    const struct flow_action_entry *act, bool ingress);
 	int (*port_rate_police_del)(struct dsa_switch *ds, int port, struct flow_cls_offload *cls,
 				    bool ingress);
+	/* One frame in @rate that @port receives, none for 0 */
+	int (*port_sample_set)(struct otto_dsa_priv *priv, int port, u32 rate);
 };
 
 extern const struct otto_tc_cfg otto_tc_838x_cfg;
