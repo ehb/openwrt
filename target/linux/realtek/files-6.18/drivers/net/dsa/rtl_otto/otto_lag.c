@@ -500,6 +500,10 @@ int otto_lag_port_leave(struct dsa_switch *ds, int port, struct dsa_lag lag)
 	if (err)
 		goto out;
 
+	/* Frames to the addresses RTL93xx learnt on the LAG would go nowhere */
+	if (!priv->lags_port_members[group] && priv->lag->prepare_fdb)
+		priv->l2->fast_age(priv, OTTO_L2_93XX_TRUNK(group), -1);
+
 	priv->lagmembers &= ~BIT_ULL(port);
 	priv->lag_non_primary &= ~BIT_ULL(port);
 	otto_l3_port_changed(priv, port);
