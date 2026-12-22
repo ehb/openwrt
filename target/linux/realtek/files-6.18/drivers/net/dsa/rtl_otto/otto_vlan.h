@@ -126,6 +126,8 @@ extern const struct otto_vlan_cfg otto_vlan_931x_cfg;
 #define OTTO_VLAN_BRIDGE_VIDS		16
 #define OTTO_VLAN_RSV_START		(MAX_VLANS - OTTO_VLAN_BRIDGE_VIDS)
 
+u16 otto_vlan_bridge_vid(struct otto_dsa_priv *priv, unsigned int num, u16 vid);
+u16 otto_vlan_user_vid(struct otto_dsa_priv *priv, u16 hw_vid);
 u16 otto_vlan_db_vid(struct otto_dsa_priv *priv, const struct dsa_db *db, u16 vid);
 int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev);
 int otto_vlan_bridge_vid_get(struct otto_dsa_priv *priv, unsigned int num,

@@ -153,15 +153,29 @@ static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
 	regmap_write(priv->map, priv->vlan->port_aft + (port << 2), aft);
 }
 
+/* The VID the switch keeps VLAN @vid of the bridge with number @num in, or what
+ * the bridge has without a VID
+ */
+u16 otto_vlan_bridge_vid(struct otto_dsa_priv *priv, unsigned int num, u16 vid)
+{
+	if (vid || num >= OTTO_DSA_MAX_BRIDGES)
+		return vid;
+
+	return priv->bridge_vid[num];
+}
+
+/* The other way round: the VID by which the user knows what is in @hw_vid */
+u16 otto_vlan_user_vid(struct otto_dsa_priv *priv, u16 hw_vid)
+{
+	return hw_vid < OTTO_VLAN_RSV_START ? hw_vid : 0;
+}
+
 /* The VID the switch looks up the addresses of a database with */
 u16 otto_vlan_db_vid(struct otto_dsa_priv *priv, const struct dsa_db *db, u16 vid)
 {
 	lockdep_assert_held(&priv->reg_mutex);
 
-	if (vid || db->type != DSA_DB_BRIDGE || db->bridge.num >= OTTO_DSA_MAX_BRIDGES)
-		return vid;
-
-	return priv->bridge_vid[db->bridge.num];
+	return db->type == DSA_DB_BRIDGE ? otto_vlan_bridge_vid(priv, db->bridge.num, vid) : vid;
 }
 
 /*
@@ -200,10 +214,11 @@ int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev)
 		    !priv->bridge_vid[num])
 			continue;
 
-		if (br_vlan_enabled(lower))
-			return vid ?: -EOPNOTSUPP;
+		/* With VLAN filtering its VLANs have a VID, without it itself */
+		if (br_vlan_enabled(lower) != !!vid)
+			return -EOPNOTSUPP;
 
-		return vid ? -EOPNOTSUPP : priv->bridge_vid[num];
+		return otto_vlan_bridge_vid(priv, num, vid);
 	}
 
 	return -EOPNOTSUPP;
@@ -318,14 +333,14 @@ void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 	struct dsa_port *dp = dsa_to_port(priv->ds, port);
 	bool unaware = otto_vlan_port_unaware(priv, port);
 	unsigned int num = dsa_port_bridge_num_get(dp);
-	u16 unaware_vid = 0;
+	u16 pvid;
 
-	if (unaware && priv->ports[port].bridged && num < OTTO_DSA_MAX_BRIDGES)
-		unaware_vid = priv->bridge_vid[num];
-	otto_vlan_port_set_unaware_vid(priv, port, unaware_vid);
+	pvid = unaware ? 0 : priv->ports[port].pvid;
+	if (pvid || (unaware && priv->ports[port].bridged))
+		pvid = otto_vlan_bridge_vid(priv, num, pvid);
+	otto_vlan_port_set_unaware_vid(priv, port, unaware ? pvid : 0);
 
-	priv->vlan->port_pvid_set(priv, port, unaware ? unaware_vid : priv->ports[port].pvid,
-				  unaware);
+	priv->vlan->port_pvid_set(priv, port, pvid, unaware);
 	otto_vlan_port_commit_tags(priv, port);
 	otto_vlan_port_untagged_set(priv, port);
 }
