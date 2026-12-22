@@ -447,11 +447,49 @@ static bool otto_l3_83xx_row_safe(struct otto_dsa_priv *priv, int idx,
 	       otto_l3_83xx_dst_within(second, want);
 }
 
+/* The largest packet Linux forwards out of @dev. IPv6 has an MTU of its own for
+ * each device, set by sysctl or a router advertisement.
+ */
+static unsigned int otto_l3_dev_mtu(const struct net_device *dev, bool ipv6)
+{
+	const struct inet6_dev *idev = ipv6 ? __in6_dev_get(dev) : NULL;
+	unsigned int mtu = READ_ONCE(dev->mtu);
+
+	return idev ? min_t(unsigned int, mtu, READ_ONCE(idev->cnf.mtu6)) : mtu;
+}
+
+/* The ingress ports whose packets a route leaves to the CPU: those isolation
+ * would drop the routed frame from, and those with a larger MTU than the device
+ * the route goes out of. The switch forwards a packet whatever its size, where
+ * Linux fragments it or answers that it is too big. A host that sends more than
+ * the MTU of its port is not caught: the switch has one length limit for all
+ * ports, which fits the largest MTU of them.
+ */
+static u64 otto_l3_83xx_ingress_blocked(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *r)
+{
+	u64 blocked = otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.port);
+	const struct net_device *dev;
+	struct dsa_port *dp;
+	unsigned int mtu;
+
+	guard(rcu)();
+	dev = dev_get_by_index_rcu(&init_net, r->gw_ifindex);
+	if (!dev)
+		return blocked;
+
+	mtu = otto_l3_dev_mtu(dev, r->attr.type == ROUTE_TYPE_IP6UC);
+	dsa_switch_for_each_user_port(dp, ctrl->priv->ds)
+		if (dp->user && READ_ONCE(dp->user->mtu) > mtu)
+			blocked |= BIT_ULL(dp->index);
+
+	return blocked;
+}
+
 /* The prefix rows of an RTL838x or RTL839x are pairs of the PIE rules L3
  * keeps for itself. The first rule matches the destination prefix. One that
  * forwards points at the gateway's L2 entry, which names the ROUTING row
- * holding the gateway's MAC, and leaves out the ingress ports isolation would
- * drop the routed frame from. One that traps redirects to the CPU port, and
+ * holding the gateway's MAC, and leaves out the ingress ports that
+ * otto_l3_83xx_ingress_blocked() names. One that traps redirects to the CPU port, and
  * only frames addressed to one of the switch's MACs (SWITCHMAC): a frame for
  * another station with the same destination goes its way. The second rule
  * traps what the first left out, so that it reaches the CPU instead of a
@@ -504,7 +542,7 @@ static int otto_l3_83xx_route_write(struct otto_l3_ctrl *ctrl, int idx, struct o
 			pr.fwd_act = PIE_ACT_ROUTE_UC;
 			pr.fwd_data = rt->nh.l2_id;
 			/* An SPM of 0 under the mask: the ingress port is not one of them */
-			pr.spm_m = otto_iso_83xx_ingress_blocked(priv, rt->nh.port);
+			pr.spm_m = otto_l3_83xx_ingress_blocked(ctrl, rt);
 			if (!pr.spm_m)
 				trap = (struct pie_rule){};
 		} else {
@@ -3399,8 +3437,8 @@ static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
 	return 0;
 }
 
-/* A forwarding PIE rule leaves out the ports that cannot reach every port its
- * gateway may be on; write those whose set has changed again, and the tag gate.
+/* A forwarding PIE rule leaves out some ports, see otto_l3_83xx_ingress_blocked().
+ * Write those whose set has changed again, and the tag gate.
  */
 static void otto_l3_isolation_work_do(struct work_struct *work)
 {
@@ -3431,8 +3469,7 @@ static void otto_l3_isolation_work_do(struct work_struct *work)
 			continue;
 		}
 
-		if (r->ingress_blocked !=
-		    otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.port))
+		if (r->ingress_blocked != otto_l3_83xx_ingress_blocked(ctrl, r))
 			err = otto_l3_route_rewrite(ctrl, r) ?: err;
 	}
 	mutex_unlock(&ctrl->resource_lock);
@@ -3444,8 +3481,8 @@ static void otto_l3_isolation_work_do(struct work_struct *work)
 }
 
 /* Write the routes again whose PIE rule leaves out other ports now, as a port
- * joined or left a bridge, changed BR_ISOLATED, or came up or went down. Only
- * queues the work, so it may be called with reg_mutex held.
+ * joined or left a bridge, changed BR_ISOLATED, or came up or went down, or an
+ * MTU changed. Only queues the work, so it may be called with reg_mutex held.
  */
 void otto_l3_isolation_changed(struct otto_dsa_priv *priv)
 {
@@ -3971,9 +4008,10 @@ static int otto_l3_netdev_notifier(struct notifier_block *nb, unsigned long even
 		return NOTIFY_DONE;
 
 	/* A VLAN upper or a bridge coming up or going down, or a port joining
-	 * a LAG, changes what the tag gate lets through
+	 * a LAG, changes what the tag gate lets through, and an MTU which ports
+	 * a route leaves to the CPU
 	 */
-	if (event == NETDEV_CHANGEUPPER ||
+	if (event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEMTU ||
 	    ((is_vlan_dev(dev) || netif_is_bridge_master(dev)) &&
 	     (event == NETDEV_UP || event == NETDEV_DOWN)))
 		otto_l3_isolation_changed(ctrl->priv);
