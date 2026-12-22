@@ -420,6 +420,17 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 			police = true;
 			end = act->police.notexceed.act_id == FLOW_ACTION_ACCEPT;
 			break;
+		case FLOW_ACTION_PRIORITY:
+			if (!priv->tc->act_priority) {
+				NL_SET_ERR_MSG_MOD(extack,
+						   "skbedit priority not supported on this switch");
+				return -EOPNOTSUPP;
+			}
+			if (act->priority >= MAX_PRIOS) {
+				NL_SET_ERR_MSG_MOD(extack, "only priorities 0 to 7");
+				return -EOPNOTSUPP;
+			}
+			break;
 		default:
 			/* FLOW_ACTION_VLAN_PUSH / _POP map to the ivid/ovid PIE
 			 * action fields via the translation in otto_tc_add_flow(),
@@ -593,6 +604,12 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			err = otto_tc_meter_get(priv, act, flow, f->common.extack);
 			if (err)
 				return err;
+			break;
+
+		case FLOW_ACTION_PRIORITY:
+			dev_dbg(priv->dev, "action PRIORITY\n");
+			flow->rule.nopri_sel = true;
+			flow->rule.nopri_data = act->priority;
 			break;
 
 		case FLOW_ACTION_TRAP:
@@ -2833,6 +2850,7 @@ const struct otto_tc_cfg otto_tc_838x_cfg = {
 	.max_burst = 1080,
 	.queue_max_burst = 32768,
 	.max_policer_rate = RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX,
+	.act_priority = true,
 
 	.egress_shaper_set = otto_tc_838x_egress_shaper_set,
 	.port_policer_set = otto_tc_838x_port_policer_set,

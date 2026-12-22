@@ -21,6 +21,7 @@ struct otto_tc_cfg {
 	u32 max_policer_burst;		/* of a port at ingress, 0: a rule cannot set it */
 	u32 max_policer_rate;		/* of a port at ingress, in units of 16 kbit/s */
 	int sflow_ctrl;
+	bool act_priority;	/* skbedit priority in flower rules */
 
 	int (*egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				 u64 rate_bytes_ps, u32 burst);
