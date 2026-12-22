@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ehb beh <github@couchlock.de>
+Subject: [PATCH] net: dsa: offload matchall police only for all protocols
+
+  tc filter add dev lan1 ingress protocol ip matchall skip_sw \
+	action police rate 10mbit burst 64k conform-exceed drop/ok
+
+is to limit IPv4 only, but the policer of a port counts all its frames, so
+ARP and IPv6 are dropped as well. The driver cannot refuse the filter, as it
+does not get to know the protocol. Check it here, as is already done for
+mirroring.
+
+Fixes: 342971766c17 ("net: dsa: add port policers")
+Assisted-by: claude-code:claude-opus-5-6
+---
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -1482,6 +1482,12 @@ dsa_user_add_cls_matchall_police(struct
+ 	struct flow_action_entry *act;
+ 	int err;
+ 
++	if (cls->common.protocol != htons(ETH_P_ALL)) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "Can only offload \"protocol all\" matchall filter");
++		return -EOPNOTSUPP;
++	}
++
+ 	if (!ds->ops->port_policer_add) {
+ 		NL_SET_ERR_MSG_MOD(extack,
+ 				   "Policing offload not implemented");
