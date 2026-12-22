@@ -26,7 +26,7 @@
 #define RTL931X_REMAP_DSCP(p)			(0x9034 + (((p) / 10) * 4))
 
 #define RTL838X_QM_INTPRI2QID_CTRL		(0x5F00)
-#define RTL839X_QM_INTPRI2QID_CTRL(q)		(0x1110 + (q << 2))
+#define RTL839X_QM_INTPRI2QID_CTRL(qnum)	(0x1110 + ((qnum) << 2)) /* qnum: queues - 1 */
 #define RTL839X_QM_PORT_QNUM(p)			(0x1130 + (((p / 10) << 2)))
 #define RTL839X_PRI_SEL_PORT_PRI(p)		(0x10A8 + (((p / 10) << 2)))
 #define RTL839X_QM_PKT2CPU_INTPRI_MAP		(0x1154)
@@ -261,15 +261,14 @@ static void otto_qos_838x_setup_prio2queue_matrix(struct otto_dsa_priv *priv, in
 
 static void otto_qos_839x_setup_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
 {
-	u32 old = 0;
+	u32 v = 0, old = 0;
 
-	regmap_read(priv->map, RTL839X_QM_INTPRI2QID_CTRL(0), &old);
+	/* One register for each number of queues, and all ports have eight */
+	regmap_read(priv->map, RTL839X_QM_INTPRI2QID_CTRL(MAX_PRIOS - 1), &old);
 	pr_info("Current Intprio2queue setting: %08x\n", old);
-	for (int i = 0; i < MAX_PRIOS; i++) {
-		int q = min_queues[i];
-
-		regmap_write(priv->map, RTL839X_QM_INTPRI2QID_CTRL(q), i << (q * 3));
-	}
+	for (int i = 0; i < MAX_PRIOS; i++)
+		v |= min_queues[i] << (i * 3);
+	regmap_write(priv->map, RTL839X_QM_INTPRI2QID_CTRL(MAX_PRIOS - 1), v);
 }
 
 /* Sets the CPU queue depending on the internal priority of a packet */
