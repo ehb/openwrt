@@ -86,7 +86,8 @@ struct otto_pie_cfg {
 
 	const u8 *templates;	/* n_fields of enum otto_pie_field for each */
 	int n_fields;
-	bool icmp_in_sport;	/* ICMP type and code are in the field of the L4 source port */
+	/* ICMP type and code are in the field of the L4 source port, else in one with the TCP flags */
+	bool icmp_in_sport;
 	u32 blk_tmplte_ctrl;	/* register of block 0 that selects its templates */
 	const u8 *block_templates;	/* n_blocks times block_n_templates numbers of templates */
 	int block_n_templates;	/* templates a block selects */

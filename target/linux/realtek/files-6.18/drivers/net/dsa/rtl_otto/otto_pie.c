@@ -259,7 +259,7 @@ static bool otto_pie_verify_template(const struct otto_pie_cfg *cfg, const struc
 	if (pr->tos_proto_m)
 		need |= BIT_ULL(PIE_FIELD_IP_TOS_PROTO);
 	if (pr->tcp_info_m)
-		need |= BIT_ULL(PIE_FIELD_TCP_INFO);
+		need |= BIT_ULL(cfg->icmp_in_sport ? PIE_FIELD_TCP_INFO : PIE_FIELD_ICMP_IGMP);
 	if (pr->sport_m)
 		need |= BIT_ULL(PIE_FIELD_L4_SPORT);
 	if (pr->dport_m)
@@ -375,8 +375,8 @@ static void otto_pie_field_get(const struct otto_pie_cfg *cfg, const struct pie_
 		*mask = pr->dport_m;
 		break;
 	case PIE_FIELD_ICMP_IGMP:
-		*data = cfg->icmp_swab ? swab16(pr->icmp_igmp) : pr->icmp_igmp;
-		*mask = cfg->icmp_swab ? swab16(pr->icmp_igmp_m) : pr->icmp_igmp_m;
+		*data = (cfg->icmp_swab ? swab16(pr->icmp_igmp) : pr->icmp_igmp) | pr->tcp_info;
+		*mask = (cfg->icmp_swab ? swab16(pr->icmp_igmp_m) : pr->icmp_igmp_m) | pr->tcp_info_m;
 		break;
 	case PIE_FIELD_TCP_INFO:
 		*data = pr->tcp_info;
