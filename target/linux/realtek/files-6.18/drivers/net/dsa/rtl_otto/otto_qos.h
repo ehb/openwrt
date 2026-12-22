@@ -15,6 +15,7 @@ struct tc_red_qopt_offload_params;
 
 struct otto_qos_cfg {
 	int pri_sel_port_pri;
+	int pri_sel_port_pri_copy;	/* RTL83xx has it twice */
 	int pri_sel_port_tbl_idx;
 	int pri_sel_remap_dscp;
 

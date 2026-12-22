@@ -178,6 +178,8 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 
 	otto_led_init(priv);
 
+	otto_qos_setup(ds);
+
 	return 0;
 }
 
@@ -656,6 +658,14 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
 	.cls_flower_stats	= otto_tc_cls_flower_stats,
+
+	.port_get_default_prio	= otto_qos_port_get_default_prio,
+	.port_set_default_prio	= otto_qos_port_set_default_prio,
+	.port_get_dscp_prio	= otto_qos_port_get_dscp_prio,
+	.port_add_dscp_prio	= otto_qos_port_add_dscp_prio,
+	.port_del_dscp_prio	= otto_qos_port_del_dscp_prio,
+	.port_get_apptrust	= otto_qos_port_get_apptrust,
+	.port_set_apptrust	= otto_qos_port_set_apptrust,
 };
 
 static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {

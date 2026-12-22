@@ -27,13 +27,12 @@
 #define RTL839X_QM_INTPRI2QID_CTRL(qnum)	(0x1110 + ((qnum) << 2)) /* qnum: queues - 1 */
 #define RTL839X_QM_PORT_QNUM(p)			(0x1130 + (((p / 10) << 2)))
 #define RTL839X_PRI_SEL_PORT_PRI(p)		(0x10A8 + (((p / 10) << 2)))
+#define RTL838X_PRI_SEL_DSCP_REMAP		(0x5F98)
+#define RTL838X_PRI_SEL_PORT_PRI		(0x5FB8)
+#define RTL838X_PRI_SEL_PORT_PRI_MAC		(0xA358)
+#define RTL838X_PRI_SEL_PORT_TBL_IDX_CTRL	(0x5FD0)
 #define RTL839X_QM_PKT2CPU_INTPRI_MAP		(0x1154)
 #define RTL838X_PRI_SEL_TBL_CTRL(i)		(0x5FD8 + (((i) << 2)))
-#define RTL838X_PRI_SEL_TBL_CTRL_OTAG_MASK	GENMASK(18, 16)
-#define RTL838X_PRI_SEL_TBL_CTRL_ITAG_MASK	GENMASK(14, 12)
-#define RTL838X_PRI_SEL_TBL_CTRL_DSCP_MASK	GENMASK(10, 8)
-#define RTL838X_PRI_SEL_TBL_CTRL_PORT_OTAG_MASK	GENMASK(5, 3)
-#define RTL838X_PRI_SEL_TBL_CTRL_PORT_MASK	GENMASK(2, 0)
 #define RTL839X_PRI_SEL_TBL_CTRL(i)		(0x10D0 + (((i) << 2)))
 #define RTL838X_QM_PKT2CPU_INTPRI_0		(0x5F04)
 #define RTL838X_QM_PKT2CPU_INTPRI_1		(0x5F08)
@@ -527,15 +526,10 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	regmap_write_bits(priv->map, RTL838X_PRI_DSCP_INVLD_CTRL0,
 			  BIT(12) | BIT(13), BIT(12) | BIT(13));
 
-	/* Set default weight for calculating internal priority, in prio selection group 0
-	 * Port based (prio 3), Port outer-tag (4), DSCP (5), Inner Tag (6), Outer Tag (7)
+	/* RTL838x has a second priority for each port, that of the outer tag. With a weight it
+	 * would hide the first one, the only one that dcbnl can set.
 	 */
-	v = FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_PORT_MASK, 3) |
-	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_PORT_OTAG_MASK, 4) |
-	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_DSCP_MASK, 5) |
-	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_ITAG_MASK, 6) |
-	    FIELD_PREP(RTL838X_PRI_SEL_TBL_CTRL_OTAG_MASK, 7);
-	regmap_write(priv->map, RTL838X_PRI_SEL_TBL_CTRL(0), v);
+	otto_qos_set_trust_groups(priv, RTL838X_PRI_SEL_TBL_CTRL(0));
 
 	/* Set the inner and outer priority one-to-one to re-marked outer dot1p priority */
 	v = 0;
@@ -582,6 +576,11 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 }
 
 const struct otto_qos_cfg otto_qos_838x_cfg = {
+	.pri_sel_port_pri = RTL838X_PRI_SEL_PORT_PRI,
+	.pri_sel_port_pri_copy = RTL838X_PRI_SEL_PORT_PRI_MAC,
+	.pri_sel_port_tbl_idx = RTL838X_PRI_SEL_PORT_TBL_IDX_CTRL,
+	.pri_sel_remap_dscp = RTL838X_PRI_SEL_DSCP_REMAP,
+
 	.init = otto_qos_838x_init,
 	.queue_sched_set = otto_qos_838x_queue_sched_set,
 };
@@ -1022,6 +1021,13 @@ static void otto_qos_prio_set(struct otto_dsa_priv *priv, int base, int index, u
 			   0x7 << ((index % 10) * 3), prio << ((index % 10) * 3));
 }
 
+static void otto_qos_port_set_prio(struct otto_dsa_priv *priv, int port, u8 prio)
+{
+	otto_qos_prio_set(priv, priv->qos->pri_sel_port_pri, port, prio);
+	if (priv->qos->pri_sel_port_pri_copy)
+		otto_qos_prio_set(priv, priv->qos->pri_sel_port_pri_copy, port, prio);
+}
+
 static void otto_qos_port_set_group(struct otto_dsa_priv *priv, int port, int group)
 {
 	regmap_update_bits(priv->map, priv->qos->pri_sel_port_tbl_idx + (port / 16) * 4,
@@ -1038,6 +1044,11 @@ void otto_qos_setup(struct dsa_switch *ds)
 	if (priv->qos->pri_sel_port_tbl_idx)
 		dsa_switch_for_each_user_port(dp, ds)
 			otto_qos_port_set_group(priv, dp->index, 0);
+
+	/* DSA reads the priority of a port back, but not the copy: start with both the same */
+	if (priv->qos->pri_sel_port_pri_copy)
+		dsa_switch_for_each_user_port(dp, ds)
+			otto_qos_port_set_prio(priv, dp->index, 0);
 
 	if (priv->storm)
 		priv->storm->init(priv);
@@ -1072,7 +1083,7 @@ int otto_qos_port_set_default_prio(struct dsa_switch *ds, int port, u8 prio)
 		return -EINVAL;
 
 	scoped_guard(mutex, &priv->reg_mutex)
-		otto_qos_prio_set(priv, priv->qos->pri_sel_port_pri, port, prio);
+		otto_qos_port_set_prio(priv, port, prio);
 
 	return 0;
 }
