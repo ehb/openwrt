@@ -737,7 +737,8 @@ static int otto_l2_838x_set_ageing_time(struct otto_dsa_priv *priv, unsigned lon
 	t = t * 128 / 625; /* Aging time in seconds. 0: L2 aging disabled */
 	pr_debug("L2 AGING time: %d sec\n", t);
 
-	t = (msec * 625 + 127000) / 128000;
+	/* One unit is 204.8 ms, 1024 / 5 */
+	t = ((u64)msec * 5 + 1023) >> 10;
 	t = t > 0x7FFFFF ? 0x7FFFFF : t;
 	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x7FFFFF | t, t);
 	if (err)
@@ -947,7 +948,7 @@ static int otto_l2_839x_set_ageing_time(struct otto_dsa_priv *priv, unsigned lon
 	t = t * 3 / 5; /* Aging time in seconds. 0: L2 aging disabled */
 	pr_debug("L2 AGING time: %d sec\n", t);
 
-	t = (msec * 5 + 2000) / 3000;
+	t = DIV_ROUND_UP(msec, 600);
 	t = t > 0x1FFFFF ? 0x1FFFFF : t;
 	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
 	if (err)
