@@ -356,28 +356,60 @@ static void otto_tc_flow_bypass_all(struct rtl83xx_flow *flow)
 	flow->rule.bypass_ibc_sc = true;
 }
 
+/* Linux runs the actions of a rule one after another, the PIE all at once. Take only
+ * lists where that makes no difference: a copy holds the frame as it came in, and
+ * nothing runs after an action that ends the list.
+ */
 static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow_rule *rule,
 					 struct netlink_ext_ack *extack)
 {
-	bool final = false, fwd = false, police = false;
+	bool end = false, police = false;
 	const struct flow_action_entry *act;
-	int i, count = 0;
+	int i;
+
+	if (!flow_action_has_entries(&rule->action))
+		return -EOPNOTSUPP;
 
 	flow_action_for_each(i, act, &rule->action) {
-		count++;
+		if (end) {
+			NL_SET_ERR_MSG_MOD(extack, "actions behind the one that ends the list");
+			return -EOPNOTSUPP;
+		}
+
 		switch (act->id) {
 		case FLOW_ACTION_ACCEPT:
+			end = true;
+			break;
 		case FLOW_ACTION_DROP:
-			final = true;
+		case FLOW_ACTION_TRAP:
+		case FLOW_ACTION_REDIRECT:
+			if (i) {
+				NL_SET_ERR_MSG_MOD(extack,
+						   "drop, trap and redirect must be the only action");
+				return -EOPNOTSUPP;
+			}
+			end = true;
+			break;
+		case FLOW_ACTION_MIRRED:
+			if (i) {
+				NL_SET_ERR_MSG_MOD(extack, "mirror must be the first action");
+				return -EOPNOTSUPP;
+			}
 			break;
 		case FLOW_ACTION_POLICE:
 			if (!priv->tc->meter_set) {
 				NL_SET_ERR_MSG_MOD(extack, "police not supported on this switch");
 				return -EOPNOTSUPP;
 			}
+			if (police) {
+				NL_SET_ERR_MSG_MOD(extack, "only one police action in a rule");
+				return -EOPNOTSUPP;
+			}
 			if (act->police.exceed.act_id != FLOW_ACTION_DROP ||
-			    act->police.notexceed.act_id != FLOW_ACTION_ACCEPT) {
-				NL_SET_ERR_MSG_MOD(extack, "police: only exceed drop, conform ok");
+			    (act->police.notexceed.act_id != FLOW_ACTION_ACCEPT &&
+			     act->police.notexceed.act_id != FLOW_ACTION_PIPE)) {
+				NL_SET_ERR_MSG_MOD(extack,
+						   "police: only exceed drop, conform ok or pipe");
 				return -EOPNOTSUPP;
 			}
 			if (act->police.peakrate_bytes_ps || act->police.avrate ||
@@ -386,13 +418,7 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 				return -EOPNOTSUPP;
 			}
 			police = true;
-			break;
-		case FLOW_ACTION_TRAP:
-		case FLOW_ACTION_REDIRECT:
-		case FLOW_ACTION_MIRRED:
-			if (fwd)
-				return -EOPNOTSUPP;
-			fwd = true;
+			end = act->police.notexceed.act_id == FLOW_ACTION_ACCEPT;
 			break;
 		default:
 			/* FLOW_ACTION_VLAN_PUSH / _POP map to the ivid/ovid PIE
@@ -404,14 +430,6 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 			return -EOPNOTSUPP;
 		}
 	}
-
-	if (police && count != 1) {
-		NL_SET_ERR_MSG_MOD(extack, "police must be the only action");
-		return -EOPNOTSUPP;
-	}
-
-	if (!count || (final && count != 1))
-		return -EOPNOTSUPP;
 
 	return 0;
 }
