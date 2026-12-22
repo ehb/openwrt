@@ -2111,6 +2111,8 @@ static int otto_tc_sample_add(struct otto_dsa_priv *priv, int port,
 	}
 
 	err = priv->tc->port_sample_set(priv, port, act->sample.rate);
+	if (err == -ENOSPC)
+		NL_SET_ERR_MSG_MOD(cls->common.extack, "all four mirror groups are in use");
 	if (err)
 		return err;
 
@@ -2924,6 +2926,7 @@ const struct otto_tc_cfg otto_tc_838x_cfg = {
 	.meter_parse = otto_tc_838x_meter_parse,
 	.meter_set = otto_tc_838x_meter_set,
 	.meter_clear = otto_tc_838x_meter_clear,
+	.port_sample_set = otto_mirror_838x_port_sample_set,
 };
 
 const struct otto_tc_cfg otto_tc_839x_cfg = {

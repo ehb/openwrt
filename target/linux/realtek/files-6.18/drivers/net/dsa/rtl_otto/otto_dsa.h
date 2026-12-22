@@ -405,6 +405,7 @@ struct otto_dsa_priv {
 	int link_state_irq;
 	bool link_state_irq_requested;
 	int mirror_group_ports[4];
+	u32 mirror_group_rate[4];	/* of a group that samples, towards the CPU port */
 	int mirror_group_flower[4];	/* flower rules mirroring through each group */
 	const struct otto_dsa_cfg *r;
 	const struct otto_iso_cfg *iso;

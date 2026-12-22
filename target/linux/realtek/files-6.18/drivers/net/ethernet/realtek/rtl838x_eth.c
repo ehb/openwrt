@@ -193,6 +193,8 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->queue = (frag->cpu_tag[1] & 0xe0) >> 5;
 	t->port = frag->cpu_tag[1] & 0x1f;
 	t->crc_error = t->reason == 13;
+	/* A bit for each mirror group that took the frame, only set in the copy it made */
+	t->mirror_groups = frag->cpu_tag[2] >> 12;
 
 	pr_debug("Reason: %d\n", t->reason);
 	/* A tc trap rule sets ACL_HIT, with its PIE row in ACL_IDX. So do the
@@ -1289,6 +1291,10 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	skb_mark_for_recycle(skb);
 
 	ctrl->cfg->decode_tag(frag, &tag);
+	if (IS_BUILTIN(CONFIG_NET_DSA_RTL83XX) && IS_BUILTIN(CONFIG_NET_RTL838X) &&
+	    unlikely(tag.mirror_groups) && otto_mirror_sample_copy(dev, tag.mirror_groups))
+		tag.sflow = RTETH_SFLOW_RX;
+
 	if (unlikely(tag.sflow)) {
 		RTETH_SKB_CB(skb)->sflow = tag.sflow;
 		RTETH_SKB_CB(skb)->port = tag.port;

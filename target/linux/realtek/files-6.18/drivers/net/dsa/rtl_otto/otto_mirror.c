@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/bitfield.h>
 #include <linux/errno.h>
 #include <linux/mutex.h>
 #include <linux/regmap.h>
+#include <linux/soc/realtek/otto_common.h>
 #include <net/dsa.h>
 
 #include "otto_mirror.h"
 #include "otto_dsa.h"
+
+#define RTL838X_MIR_CTRL_QID_EN			BIT(17)
+#define RTL838X_MIR_CTRL_QID			GENMASK(16, 14)
+#define RTL838X_MIR_SAMPLE_RATE_CTRL(group)	(0x5D34 + (((group) >> 1) << 2))
+#define   RTL838X_MIR_SAMPLE_RATE_SHIFT(group)	(((group) & 1) << 4)
+#define RTL838X_MIR_QID_CTRL(group)		(0xAD44 + ((group) << 2))
+#define   RTL838X_MIR_QID_CTRL_QID		GENMASK(3, 1)
+#define   RTL838X_MIR_QID_CTRL_EN		BIT(0)
 
 #define RTL930X_MIR_CTRL			(0xA2A0)
 #define RTL930X_MIR_DPM_CTRL			(0xA2C0)
@@ -113,18 +123,43 @@ const struct otto_mirror_cfg otto_mirror_931x_cfg = {
 };
 
 /* Caller must hold priv->reg_mutex */
-static int otto_mirror_group_find(struct otto_dsa_priv *priv, int port)
+static int otto_mirror_group_find(struct otto_dsa_priv *priv, int port, u32 rate)
 {
 	int group;
 
 	for (group = 0; group < 4; group++)
-		if (priv->mirror_group_ports[group] == port)
+		if (priv->mirror_group_ports[group] == port &&
+		    priv->mirror_group_rate[group] == rate)
 			return group;
 	for (group = 0; group < 4; group++)
 		if (priv->mirror_group_ports[group] < 0)
 			return group;
 
 	return -ENOSPC;
+}
+
+/* Have a group pass one frame in @rate, into the queue for samples, or all of them for 0 */
+static int otto_mirror_838x_group_sample(struct otto_dsa_priv *priv, int group, u32 rate)
+{
+	int shift = RTL838X_MIR_SAMPLE_RATE_SHIFT(group);
+	u32 qid = 0;
+	int err;
+
+	/* The register holds how many frames to leave out in between */
+	err = regmap_update_bits(priv->map, RTL838X_MIR_SAMPLE_RATE_CTRL(group),
+				 0xffff << shift, (rate ? rate - 1 : 0) << shift);
+	if (err)
+		return err;
+
+	/* The vendor SDK sets the queue here and in RTL838X_MIR_CTRL */
+	if (rate)
+		qid = RTL838X_MIR_QID_CTRL_EN |
+		      FIELD_PREP(RTL838X_MIR_QID_CTRL_QID, RTL838X_CPU_QUEUE_SAMPLE);
+	err = regmap_write(priv->map, RTL838X_MIR_QID_CTRL(group), qid);
+	if (!err)
+		priv->mirror_group_rate[group] = rate;
+
+	return err;
 }
 
 /* Caller must hold priv->reg_mutex */
@@ -145,6 +180,76 @@ static void otto_mirror_group_release(struct otto_dsa_priv *priv, int group,
 
 	priv->mirror_group_ports[group] = -1;
 	regmap_write(priv->map, config->ctrl, 0);
+	if (priv->mirror_group_rate[group])
+		otto_mirror_838x_group_sample(priv, group, 0);
+}
+
+/* RTL838x has no sampler for a port. A mirror group can pass one frame in n, and the CPU port
+ * can be its target. Ports with the same rate share a group, and its count of frames.
+ */
+int otto_mirror_838x_port_sample_set(struct otto_dsa_priv *priv, int port, u32 rate)
+{
+	int cpu_port = priv->r->cpu_port, group, err;
+	struct otto_mirror_config config;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	if (!rate) {
+		for (group = 0; group < 4; group++) {
+			if (priv->mirror_group_ports[group] != cpu_port)
+				continue;
+
+			otto_mirror_838x_get_config(&config, group, cpu_port);
+			regmap_clear_bits(priv->map, config.spm, BIT(port));
+			otto_mirror_group_release(priv, group, &config);
+		}
+
+		return 0;
+	}
+
+	group = otto_mirror_group_find(priv, cpu_port, rate);
+	if (group < 0)
+		return group;
+
+	/* Taken from here on, for otto_mirror_sample_copy() and the release */
+	WRITE_ONCE(priv->mirror_group_ports[group], cpu_port);
+	otto_mirror_838x_get_config(&config, group, cpu_port);
+	config.val |= RTL838X_MIR_CTRL_QID_EN |
+		      FIELD_PREP(RTL838X_MIR_CTRL_QID, RTL838X_CPU_QUEUE_SAMPLE);
+
+	err = otto_mirror_838x_group_sample(priv, group, rate);
+	if (!err)
+		err = regmap_set_bits(priv->map, config.spm, BIT(port));
+	if (!err)
+		err = regmap_write(priv->map, config.ctrl, config.val);
+	if (err) {
+		regmap_clear_bits(priv->map, config.spm, BIT(port));
+		otto_mirror_group_release(priv, group, &config);
+	}
+
+	return err;
+}
+
+/* Whether a frame is a copy for psample, made by one of the mirror @groups in its CPU tag.
+ * After a rule is deleted a last copy may still come from a group that is free by then.
+ */
+bool otto_mirror_sample_copy(struct net_device *conduit, unsigned int groups)
+{
+	struct dsa_port *cpu_dp = conduit->dsa_ptr;
+	struct otto_dsa_priv *priv;
+
+	if (!cpu_dp)
+		return false;
+
+	priv = cpu_dp->ds->priv;
+	for (int group = 0; group < 4; group++) {
+		int port = READ_ONCE(priv->mirror_group_ports[group]);
+
+		if (groups & BIT(group) && (port < 0 || port == cpu_dp->index))
+			return true;
+	}
+
+	return false;
 }
 
 int otto_mirror_port_add(struct dsa_switch *ds, int port,
@@ -177,7 +282,7 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 			return -EBUSY;
 		}
 
-		group = otto_mirror_group_find(priv, mirror->to_local_port);
+		group = otto_mirror_group_find(priv, mirror->to_local_port, 0);
 		if (group < 0)
 			return group;
 
@@ -220,7 +325,8 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 			priv->ports[port].ingress_mirrors--;
 
 		for (group = 0; group < 4; group++) {
-			if (priv->mirror_group_ports[group] == mirror->to_local_port)
+			if (priv->mirror_group_ports[group] == mirror->to_local_port &&
+			    !priv->mirror_group_rate[group])
 				break;
 		}
 		if (group >= 4)
@@ -249,7 +355,7 @@ int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 		return -EOPNOTSUPP;
 
 	scoped_guard(mutex, &priv->reg_mutex) {
-		group = otto_mirror_group_find(priv, port);
+		group = otto_mirror_group_find(priv, port, 0);
 		if (group < 0)
 			return group;
 

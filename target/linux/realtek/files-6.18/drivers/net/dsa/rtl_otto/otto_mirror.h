@@ -54,5 +54,6 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 			  struct dsa_mall_mirror_tc_entry *mirror);
 int otto_mirror_group_get(struct otto_dsa_priv *priv, int port);
 void otto_mirror_group_put(struct otto_dsa_priv *priv, int group);
+int otto_mirror_838x_port_sample_set(struct otto_dsa_priv *priv, int port, u32 rate);
 
 #endif /* _OTTO_MIRROR_H */
