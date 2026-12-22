@@ -221,6 +221,8 @@ static bool rteth_839x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->queue = (frag->cpu_tag[4] & 0xe000) >> 13;
 	t->port = frag->cpu_tag[1] & 0x3f;
 	t->crc_error = frag->cpu_tag[4] & BIT(6);
+	if ((frag->cpu_tag[4] & 0x3f) == RTETH_839X_SFLOW_RX)
+		t->sflow = RTETH_SFLOW_RX;
 
 	pr_debug("Reason: %d\n", t->reason);
 	/* A tc trap rule leaves REASON 0 and sets ACL_HIT with its PIE row in
@@ -1400,7 +1402,7 @@ static int rteth_hw_receive(struct rteth_rx_info *rx_info, int budget)
 				pskb_trim(skb, skb->len - ETH_FCS_LEN);
 				if (IS_BUILTIN(CONFIG_NET_DSA_RTL83XX) &&
 				    IS_BUILTIN(CONFIG_NET_RTL838X) &&
-				    RTETH_SKB_CB(skb)->sflow == RTETH_93XX_SFLOW_RX)
+				    RTETH_SKB_CB(skb)->sflow == RTETH_SFLOW_RX)
 					otto_tc_sample_rx(dev, RTETH_SKB_CB(skb)->port, skb);
 				rteth_free_skb(&skb);
 			} else {

@@ -100,6 +100,8 @@ struct rtl83xx_flow {
 #define RTL930X_INGRESS_FC_CTRL(port)		(0x81CC + ((port / 29) * 4))
 #define RTL930X_INGRESS_FC_CTRL_EN(port)	BIT(port % 29)
 
+#define RTL839X_SFLOW_CTRL			(0x2400)
+
 #define RTL93XX_SFLOW_CTRL_SMPL_SEL		BIT(0)
 #define RTL93XX_SFLOW_CTRL_CPU_SEL		BIT(1)
 #define RTL93XX_SFLOW_PORT_CTRL(ctrl, port)	((ctrl) + 4 + ((port) * 4))
@@ -2924,7 +2926,9 @@ const struct otto_tc_cfg otto_tc_838x_cfg = {
 	.meter_clear = otto_tc_838x_meter_clear,
 };
 
-const struct otto_tc_cfg otto_tc_839x_cfg = {};
+const struct otto_tc_cfg otto_tc_839x_cfg = {
+	.sflow_ctrl = RTL839X_SFLOW_CTRL,
+};
 
 const struct otto_tc_cfg otto_tc_930x_cfg = {
 	.max_burst = U16_MAX - RTL930X_MAX_FRAME,

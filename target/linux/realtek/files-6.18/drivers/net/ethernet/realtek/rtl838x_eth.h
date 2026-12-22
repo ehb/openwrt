@@ -242,7 +242,8 @@ struct rteth_skb_cb {
 };
 
 #define RTETH_SKB_CB(skb)	((struct rteth_skb_cb *)(skb)->cb)
-#define RTETH_93XX_SFLOW_RX	1
+#define RTETH_SFLOW_RX	1
+#define RTETH_839X_SFLOW_RX	0x3e
 
 struct rteth_frag {
 	/* hardware header part as required by SoC */
