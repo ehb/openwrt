@@ -11,6 +11,7 @@ struct otto_dsa_priv;
 
 struct otto_iso_cfg {
 	void (*set)(struct otto_dsa_priv *priv, int source, u64 dest_matrix);
+	u32 src_port_filter;		/* one bit per port */
 	u32 port_ctrl;			/* RTL83xx */
 	enum otto_table_id table;	/* RTL93xx */
 	u8 table_shift;
