@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ehb beh <github@couchlock.de>
+Subject: [PATCH] net: dsa: take tc rules out of the hardware with
+ hw-tc-offload off
+
+With "ethtool -K <port> hw-tc-offload off" the tc block callback turns
+down every command. That is right for a new rule. But a rule that was
+offloaded before stays in the hardware when it is deleted: tc forgets it,
+the driver never hears of it, and the switch goes on dropping, redirecting
+or mirroring frames until it is reset.
+
+Other drivers do not let the feature be turned off while they hold rules.
+Here it is enough to refuse new rules only, so that deleting one and
+reading its counters still reach the driver.
+
+Fixes: 44ae12a768b7 ("net: sched: move the can_offload check from binding phase to rule insertion phase")
+Assisted-by: claude-code:claude-opus-5-6
+---
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -1596,6 +1596,9 @@ static int dsa_user_setup_tc_cls_matchal
+ 
+ 	switch (cls->command) {
+ 	case TC_CLSMATCHALL_REPLACE:
++		if (!tc_can_offload(dev))
++			return -EOPNOTSUPP;
++
+ 		return dsa_user_add_cls_matchall(dev, cls, ingress);
+ 	case TC_CLSMATCHALL_DESTROY:
+ 		dsa_user_del_cls_matchall(dev, cls);
+@@ -1653,6 +1656,9 @@ static int dsa_user_setup_tc_cls_flower(
+ {
+ 	switch (cls->command) {
+ 	case FLOW_CLS_REPLACE:
++		if (!tc_can_offload(dev))
++			return -EOPNOTSUPP;
++
+ 		return dsa_user_add_cls_flower(dev, cls, ingress);
+ 	case FLOW_CLS_DESTROY:
+ 		return dsa_user_del_cls_flower(dev, cls, ingress);
+@@ -1667,9 +1673,6 @@ static int dsa_user_setup_tc_block_cb(en
+ 				      void *cb_priv, bool ingress)
+ {
+ 	struct net_device *dev = cb_priv;
+-
+-	if (!tc_can_offload(dev))
+-		return -EOPNOTSUPP;
+ 
+ 	switch (type) {
+ 	case TC_SETUP_CLSMATCHALL:
