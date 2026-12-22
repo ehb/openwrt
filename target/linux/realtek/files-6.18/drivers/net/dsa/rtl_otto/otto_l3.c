@@ -4420,9 +4420,6 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 	ndev = nh->fib_nh_dev;
 	vlan = otto_vlan_l3_vid(ctrl->priv, ndev);
 
-	if (otto_l3_fib_check_v4(ctrl, info, FIB_EVENT_ENTRY_ADD))
-		return 0;
-
 	/* Every add that reaches the driver arrives as a replace, so a route
 	 * for this destination may already be programmed. Take it out first,
 	 * before anything can turn the new one down: deleting the programmed
@@ -4439,6 +4436,9 @@ static int otto_l3_fib_add_v4(struct otto_l3_ctrl *ctrl, struct fib_entry_notifi
 		route->replaced = true;
 		otto_l3_route_teardown(ctrl, route);
 	}
+
+	if (otto_l3_fib_check_v4(ctrl, info, FIB_EVENT_ENTRY_ADD))
+		return 0;
 
 	/* A route through a device outside the switch is the CPU's, and so is
 	 * an address of the box on such a device. Neither is a failure:
