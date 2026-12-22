@@ -110,6 +110,32 @@ struct rtl83xx_flow {
 #define RTL93XX_SFLOW_PORT_CTRL(ctrl, port)	((ctrl) + 4 + ((port) * 4))
 #define RTL93XX_SFLOW_PORT_RATE_INGRESS		GENMASK(15, 0)
 
+static int otto_tc_range_add(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, u32 type,
+			     __be16 lower, __be16 upper, struct netlink_ext_ack *extack)
+{
+	int range;
+
+	if (!priv->pie->range_ctrl) {
+		NL_SET_ERR_MSG_MOD(extack, "port ranges cannot be matched");
+		return -EOPNOTSUPP;
+	}
+
+	if (flow->unmatched)
+		return 0;
+
+	range = otto_pie_range_get(priv, type, be16_to_cpu(lower), be16_to_cpu(upper));
+	if (range == -ENOSPC)
+		NL_SET_ERR_MSG_MOD(extack, "all range checks are in use");
+	if (range < 0)
+		return range;
+
+	flow->rule.field_range_check |= BIT(range);
+	flow->rule.field_range_check_m |= BIT(range);
+	flow->rule.mask.not_first_frag = true;
+
+	return 0;
+}
+
 /* Parse the flow rule for the matching conditions */
 /* Whether a rule comes from nft and not from tc flower. nft keeps the key and the
  * mask of a rule in one struct, where flower shares its masks between filters.
@@ -145,6 +171,7 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			 BIT_ULL(FLOW_DISSECTOR_KEY_META) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_ETH_ADDRS) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_TCP) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_PORTS_RANGE) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
@@ -342,6 +369,25 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			flow->rule.tos_proto |= (u16)match.key->tos << 8;
 			flow->rule.tos_proto_m |= (u16)match.mask->tos << 8;
 		}
+	}
+
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS_RANGE)) {
+		struct flow_match_ports_range match;
+		int err = 0;
+
+		dev_dbg(priv->dev, "match PORTS_RANGE\n");
+		flow_rule_match_ports_range(rule, &match);
+		if (match.mask->tp_min.src)
+			err = otto_tc_range_add(priv, flow, PIE_RANGE_L4_SPORT,
+						match.key->tp_min.src, match.key->tp_max.src,
+						extack);
+		if (!err && match.mask->tp_min.dst)
+			err = otto_tc_range_add(priv, flow, PIE_RANGE_L4_DPORT,
+						match.key->tp_min.dst, match.key->tp_max.dst,
+						extack);
+		if (err)
+			return err;
+		l4_not_zero |= match.key->tp_min.src || match.key->tp_min.dst;
 	}
 
 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_TCP)) {
@@ -1320,6 +1366,7 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 		otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
 		otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
 		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+		otto_pie_range_put(priv, flow->rule.field_range_check_m);
 		otto_tc_flow_mirror_put(priv, flow);
 		if (flow->rule.meter_sel)
 			otto_tc_meter_put(priv, flow);
@@ -1503,7 +1550,9 @@ static void otto_tc_flow_mask_seq(struct otto_dsa_priv *priv, struct rtl83xx_flo
 	flow->mask_seq = last + 1;
 }
 
-/* Whether tc tries rule a before rule b. Filters with the same mask never match the same frame */
+/* Whether tc tries rule a before rule b. Filters with the same mask never match the same frame,
+ * apart from those with port ranges, see otto_tc_flow_range_clash().
+ */
 static bool otto_tc_flow_before(const struct rtl83xx_flow *a, const struct rtl83xx_flow *b)
 {
 	return a->priority < b->priority ||
@@ -1662,6 +1711,46 @@ static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *f
 	return err;
 }
 
+/* Filters with one mask can still match the same frame if they have port ranges. flower takes
+ * the first of them in its list, where a changed filter keeps its place. The driver cannot
+ * tell a changed filter from a new one, unless it matches exactly what another one does.
+ */
+static bool otto_tc_flow_range_clash(struct otto_dsa_priv *priv, const struct rtl83xx_flow *a,
+				     const struct rtl83xx_flow *b)
+{
+	const struct pie_rule *x = &a->rule, *y = &b->rule;
+
+	if (a->mask != b->mask || x->key.spn != y->key.spn ||
+	    x->field_range_check == y->field_range_check)
+		return false;
+
+	/* All other keys, which have the same masks */
+	if (x->key.frame_type != y->key.frame_type || x->key.frame_type_l4 != y->key.frame_type_l4 ||
+	    x->key.itag_fmt != y->key.itag_fmt || x->itag != y->itag || x->sip != y->sip ||
+	    x->dip != y->dip || x->tos_proto != y->tos_proto || x->sport != y->sport ||
+	    x->dport != y->dport || x->tcp_info != y->tcp_info ||
+	    !ether_addr_equal(x->smac, y->smac) || !ether_addr_equal(x->dmac, y->dmac) ||
+	    !ipv6_addr_equal(&x->sip6, &y->sip6) || !ipv6_addr_equal(&x->dip6, &y->dip6))
+		return false;
+
+	return otto_pie_ranges_overlap(priv, x->field_range_check, y->field_range_check);
+}
+
+static int otto_tc_flow_ranges_check(struct otto_dsa_priv *priv, const struct rtl83xx_flow *flow,
+				     struct netlink_ext_ack *extack)
+{
+	struct rtl83xx_flow *f;
+
+	list_for_each_entry(f, &priv->tc_flows, list) {
+		if (otto_tc_flow_range_clash(priv, f, flow)) {
+			NL_SET_ERR_MSG_MOD(extack, "port ranges of one pref must not overlap");
+			return -EOPNOTSUPP;
+		}
+	}
+
+	return 0;
+}
+
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 				    struct flow_cls_offload *f, int ingress_port)
 {
@@ -1763,6 +1852,11 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	} else {
 		flow->rule.mask.spn = priv->pie->spn_mask;
 	}
+
+	err = otto_tc_flow_ranges_check(priv, flow, f->common.extack);
+	if (err)
+		goto out_remove;
+
 	if (!list_empty(&flow->redirect))
 		otto_tc_redirect_set(priv, &flow->rule, otto_tc_redirect_forwards(priv, flow, 0));
 
@@ -1799,6 +1893,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 out_remove:
 	rhashtable_remove_fast(&priv->tc_ht, &flow->node, tc_ht_params);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+	otto_pie_range_put(priv, flow->rule.field_range_check_m);
 	otto_tc_flow_mirror_put(priv, flow);
 	if (flow->rule.meter_sel)
 		otto_tc_meter_put(priv, flow);
@@ -1849,6 +1944,7 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 		if (flow->may_match_bcast)
 			priv->ports[flow->rule.key.spn].pie_bcast--;
 		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
+		otto_pie_range_put(priv, flow->rule.field_range_check_m);
 		otto_tc_flow_mirror_put(priv, flow);
 		if (flow->rule.meter_sel)
 			otto_tc_meter_put(priv, flow);

@@ -25,6 +25,11 @@
 #define MAX_PIE_ENTRIES (18 * PIE_BLOCK_SIZE)
 #define MAX_COUNTERS 2048
 
+/* What a range check compares */
+#define PIE_RANGE_L4_SPORT	2
+#define PIE_RANGE_L4_DPORT	3
+#define OTTO_PIE_RANGES		16
+
 /* The rows for routes of a family that routes through the PIE */
 #define PIE_L3_RULES		512
 
@@ -69,6 +74,7 @@ struct otto_pie_cfg {
 	int tc_blocks;	/* blocks searched for tc rules, from block 0 */
 	int group_blocks;	/* blocks that form a logical block */
 	int flow_first;		/* first entry flow offload can reserve, 0 for none */
+	u32 range_ctrl;		/* registers of the range checks, 0 if no template has them */
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
@@ -163,6 +169,9 @@ int otto_pie_set_want(struct otto_pie_set *set, u32 key, u16 val, u64 ports);
 int otto_pie_set_grow(struct otto_dsa_priv *priv, struct otto_pie_set *set);
 int otto_pie_set_shrink(struct otto_dsa_priv *priv, struct otto_pie_set *set);
 int otto_pie_set_sync(struct otto_dsa_priv *priv, struct otto_pie_set *set);
+int otto_pie_range_get(struct otto_dsa_priv *priv, u32 type, u16 lower, u16 upper);
+bool otto_pie_ranges_overlap(struct otto_dsa_priv *priv, unsigned long a, unsigned long b);
+void otto_pie_range_put(struct otto_dsa_priv *priv, unsigned long ranges);
 
 int otto_pie_rule_rows(const struct pie_rule *pr);
 bool otto_pie_rule_needs_pair(const struct pie_rule *pr);
