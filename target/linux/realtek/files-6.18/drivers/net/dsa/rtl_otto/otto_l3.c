@@ -3255,6 +3255,21 @@ static int otto_l3_gate_allow(struct otto_l3_ctrl *ctrl, int n, int max, int por
 	return n + 1;
 }
 
+/* The same for VLAN @vid of a bridge with VLAN filtering. Where the switch keeps
+ * it in another VID, the PVID of its ports, untagged frames have that one.
+ */
+static int otto_l3_gate_allow_vlan(struct otto_l3_ctrl *ctrl, int n, int max,
+				   struct dsa_port *dp, u16 vid)
+{
+	u16 hw_vid = otto_vlan_bridge_vid(ctrl->priv, dsa_port_bridge_num_get(dp), vid);
+
+	n = otto_l3_gate_allow(ctrl, n, max, dp->index, vid, false);
+	if (hw_vid != vid)
+		n = otto_l3_gate_allow(ctrl, n, max, dp->index, hw_vid, false);
+
+	return n;
+}
+
 /* Whether frames in @vid reach Linux on a bridge with VLAN filtering: the
  * bridge itself is a member, and they come out on its upper for @vid where
  * they leave tagged to it, or on the bridge itself, where untagged
@@ -3312,7 +3327,7 @@ static int otto_l3_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_por
 			tagged = false;
 			if (!br_vlan_get_pvid_rcu(dev, &pvid) && pvid &&
 			    otto_l3_bridge_takes_vid(dev, pvid, false))
-				n = otto_l3_gate_allow(ctrl, n, max, dp->index, pvid, false);
+				n = otto_l3_gate_allow_vlan(ctrl, n, max, dp, pvid);
 		} else {
 			*tag_ports |= BIT_ULL(dp->index);
 			upper = netdev_master_upper_dev_get_rcu(dev);
@@ -3328,8 +3343,10 @@ static int otto_l3_gate_collect(struct otto_l3_ctrl *ctrl, int max, u64 *tag_por
 				continue;
 
 			vid = vlan_dev_vlan_id(upper);
-			if (tagged || otto_l3_bridge_takes_vid(dev, vid, true))
-				n = otto_l3_gate_allow(ctrl, n, max, dp->index, vid, tagged);
+			if (tagged)
+				n = otto_l3_gate_allow(ctrl, n, max, dp->index, vid, true);
+			else if (otto_l3_bridge_takes_vid(dev, vid, true))
+				n = otto_l3_gate_allow_vlan(ctrl, n, max, dp, vid);
 		}
 	}
 	rcu_read_unlock();
@@ -3402,6 +3419,12 @@ static int otto_l3_83xx_gate_sync(struct otto_l3_ctrl *ctrl)
 				       ctrl->gate_want[i].tagged);
 		pr.itag = ctrl->gate_want[i].vid;
 		pr.itag_m = VLAN_VID_MASK;
+		/* A VID of the pool stands for the PVID, so let only untagged
+		 * frames through. The ingress filter takes its tag as well,
+		 * and those with a priority tag are in it, too: they trap.
+		 */
+		if (ctrl->gate_want[i].vid >= OTTO_VLAN_RSV_START && !ctrl->gate_want[i].tagged)
+			pr.itag_exist_m = true;
 		err = otto_pie_83xx_gate_rule_write(priv, i, &pr);
 	}
 

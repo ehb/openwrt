@@ -44,8 +44,21 @@ struct otto_l2_hold {
 	unsigned int routes;
 	bool fdb;	/* A database has the address, so one of these is set */
 	u8 dest[OTTO_DSA_MAX_BRIDGES];	/* Where, by otto_fdb_db_num() */
+	u16 vid;	/* That of the L2 entry, with @fdb */
 	u16 vlan_mac_vid;	/* Zero when no VLAN upper holds this row */
 	bool seen;	/* Found in the current VLAN upper scan */
+};
+
+/* A static address in a VLAN its bridge looks nothing up in, as it does not filter
+ * VLANs or has no port in this one. The bridge enters such addresses all the same. An
+ * L2 entry would take the frames of another bridge, so there is none until that changes.
+ */
+struct otto_fdb_waiting {
+	struct hlist_node node;
+	u64 mac;
+	u16 vid;
+	u8 num;
+	u8 dest;
 };
 
 /* An address of standalone ports that has no L2 entry. They share VID 0, so an
@@ -61,6 +74,7 @@ struct otto_fdb_missing {
 static void otto_fdb_holds_free(void *data)
 {
 	struct otto_dsa_priv *priv = data;
+	struct otto_fdb_waiting *w;
 	struct otto_fdb_missing *m;
 	struct otto_l2_hold *h;
 	struct hlist_node *tmp;
@@ -68,6 +82,8 @@ static void otto_fdb_holds_free(void *data)
 
 	hlist_for_each_entry_safe(m, tmp, &priv->host_uc_missing, node)
 		kfree(m);
+	hlist_for_each_entry_safe(w, tmp, &priv->fdb_waiting, node)
+		kfree(w);
 	xa_for_each(&priv->l2_holds, idx, h)
 		kfree(h);
 	xa_destroy(&priv->l2_holds);
@@ -548,6 +564,7 @@ static int otto_fdb_static_add(struct otto_dsa_priv *priv, unsigned int num, u8 
 	if (IS_ERR(h))
 		return PTR_ERR(h);
 	h->fdb = true;
+	h->vid = hw_vid;
 	h->dest[num] = dest;
 
 	/* Routes forwarding through this entry to another port would follow it
@@ -567,6 +584,62 @@ static int otto_fdb_static_add(struct otto_dsa_priv *priv, unsigned int num, u8 
 	return 0;
 }
 
+static struct otto_fdb_waiting *otto_fdb_waiting_find(struct otto_dsa_priv *priv,
+						      unsigned int num, u64 mac, u16 vid)
+{
+	struct otto_fdb_waiting *w;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	hlist_for_each_entry(w, &priv->fdb_waiting, node)
+		if (w->num == num && w->mac == mac && w->vid == vid)
+			return w;
+
+	return NULL;
+}
+
+static int otto_fdb_waiting_add(struct otto_dsa_priv *priv, unsigned int num, u8 dest,
+				u64 mac, u16 vid)
+{
+	struct otto_fdb_waiting *w = otto_fdb_waiting_find(priv, num, mac, vid);
+
+	if (!w) {
+		w = kzalloc(sizeof(*w), GFP_KERNEL);
+		if (!w)
+			return -ENOMEM;
+		w->num = num;
+		w->mac = mac;
+		w->vid = vid;
+		hlist_add_head(&w->node, &priv->fdb_waiting);
+	}
+	w->dest = dest;
+
+	return 0;
+}
+
+static void otto_fdb_waiting_free(struct otto_fdb_waiting *w)
+{
+	hlist_del(&w->node);
+	kfree(w);
+}
+
+/* Database @num has a static address in VLAN @vid, which the switch keeps in @hw_vid */
+static int otto_fdb_db_add(struct otto_dsa_priv *priv, unsigned int num, u8 dest,
+			   u64 mac, u16 vid, u16 hw_vid)
+{
+	struct otto_fdb_waiting *w;
+
+	if (num && vid && !(otto_vlan_users(priv, vid) & BIT(num)))
+		return otto_fdb_waiting_add(priv, num, dest, mac, vid);
+
+	/* The bridge has turned VLAN filtering on, and the ports have not heard of it yet */
+	w = otto_fdb_waiting_find(priv, num, mac, vid);
+	if (w)
+		otto_fdb_waiting_free(w);
+
+	return otto_fdb_static_add(priv, num, dest, mac, hw_vid);
+}
+
 int otto_fdb_port_add(struct dsa_switch *ds, int port,
 		      const unsigned char *addr, u16 vid,
 		      const struct dsa_db db)
@@ -577,8 +650,8 @@ int otto_fdb_port_add(struct dsa_switch *ds, int port,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	err = otto_fdb_static_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac,
-				  otto_vlan_db_vid(priv, &db, vid));
+	err = otto_fdb_db_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac, vid,
+			      otto_vlan_db_vid(priv, &db, vid));
 	if (err)
 		return otto_fdb_add_failed(priv, port, addr, vid, &db, err);
 
@@ -596,8 +669,8 @@ int otto_fdb_lag_add(struct dsa_switch *ds, struct dsa_lag lag,
 
 	guard(mutex)(&priv->reg_mutex);
 
-	return otto_fdb_static_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_LAG(lag.id - 1),
-				   ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
+	return otto_fdb_db_add(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_LAG(lag.id - 1),
+			       ether_addr_to_u64(addr), vid, otto_vlan_db_vid(priv, &db, vid));
 }
 
 /* The static entries of a LAG on RTL83xx name member @old, which stops
@@ -677,9 +750,15 @@ static void otto_fdb_static_drop(struct otto_dsa_priv *priv, struct otto_l2_hold
 
 /* The bridge may have moved the address to another place before it deletes it at @dest */
 static void otto_fdb_static_del(struct otto_dsa_priv *priv, unsigned int num, u8 dest,
-				u64 mac, u16 hw_vid)
+				u64 mac, u16 vid, u16 hw_vid)
 {
+	struct otto_fdb_waiting *w = otto_fdb_waiting_find(priv, num, mac, vid);
 	struct otto_l2_hold *h;
+
+	if (w && w->dest == dest) {
+		otto_fdb_waiting_free(w);
+		return;
+	}
 
 	h = otto_fdb_hold_lookup(priv, priv->l2->hash_seed(mac, hw_vid));
 	if (h && h->dest[num] == dest)
@@ -705,7 +784,7 @@ int otto_fdb_port_del(struct dsa_switch *ds, int port,
 	    dsa_fdb_present_in_other_db(ds, port, addr, vid, db))
 		return 0;
 
-	otto_fdb_static_del(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac,
+	otto_fdb_static_del(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_PORT(port), mac, vid,
 			    otto_vlan_db_vid(priv, &db, vid));
 
 	return 0;
@@ -720,7 +799,7 @@ int otto_fdb_lag_del(struct dsa_switch *ds, struct dsa_lag lag,
 	guard(mutex)(&priv->reg_mutex);
 
 	otto_fdb_static_del(priv, otto_fdb_db_num(&db), OTTO_FDB_DEST_LAG(lag.id - 1),
-			    ether_addr_to_u64(addr), otto_vlan_db_vid(priv, &db, vid));
+			    ether_addr_to_u64(addr), vid, otto_vlan_db_vid(priv, &db, vid));
 
 	return 0;
 }
@@ -846,7 +925,7 @@ static int otto_fdb_vlan_mac_keep(struct otto_dsa_priv *priv,
 		return otto_fdb_copy_keep(priv, br, addr);
 
 	priv->vlan->tables_read(vid, &info);
-	if (otto_vlan_has_other_bridge(priv->ds, info.member_ports, br)) {
+	if (otto_vlan_has_other_bridge(priv->ds, vid, info.member_ports, br)) {
 		dev_dbg_ratelimited(priv->dev, "%s: skip VLAN %u MAC %pM due to bridge overlap\n",
 				    br->name, vid, addr);
 		return otto_fdb_copy_keep(priv, br, addr);
@@ -1479,6 +1558,224 @@ int otto_fdb_port_mdb_del(struct dsa_switch *ds, int port,
 	}
 
 	return 0;
+}
+
+/* The first group in @vid from @row on, with its entry in @e, or -1 */
+static int otto_fdb_mc_next(struct otto_dsa_priv *priv, int row, u16 vid,
+			    struct otto_l2_entry *e)
+{
+	if (bitmap_empty(priv->mc_group_bm, MAX_MC_GROUPS))
+		return -1;
+
+	for (; row < priv->l2_rows; row++) {
+		if (!((row + 1) % 64))
+			cond_resched();
+
+		memset(e, 0, sizeof(*e));
+		otto_l2_read(priv, row, e);
+		if (e->valid && e->rvid == vid && otto_fdb_mdb_entry_valid(e))
+			return row;
+	}
+
+	return -1;
+}
+
+/* Take @ports, and the CPU port for bridge @num, out of the group of @e in @row */
+static void otto_fdb_mc_drop(struct otto_dsa_priv *priv, int row, struct otto_l2_entry *e,
+			     unsigned int num, u64 ports)
+{
+	int group = e->mc_portmask_index;
+	u64 mask = 0;
+
+	/* What is in a VID of the pool belongs to one bridge and goes, whatever the mask is */
+	if (e->rvid < OTTO_VLAN_RSV_START && priv->l2->read_mcast_pmask(group, &mask)) {
+		dev_warn(priv->dev, "VLAN %u: group %pM keeps ports of another bridge\n",
+			 e->rvid, e->mac);
+		return;
+	}
+
+	priv->mc_host_dbs[group] &= ~BIT(num);
+	priv->mc_lag_del[group] &= ~ports;
+	mask &= ~ports;
+	if (!priv->mc_host_dbs[group])
+		mask &= ~BIT_ULL(priv->r->cpu_port);
+	priv->l2->write_mcast_pmask(group, mask);
+	if (mask)
+		return;
+
+	clear_bit(group, priv->mc_group_bm);
+	e->valid = false;
+	otto_l2_write(priv, row, e);
+}
+
+static int otto_fdb_mc_copy(struct otto_dsa_priv *priv, int row, struct otto_l2_entry *e,
+			    unsigned int num, u64 ports, u16 to, bool force)
+{
+	u64 lag_del, mask, cpu = BIT_ULL(priv->r->cpu_port);
+	int err, group = e->mc_portmask_index;
+	u64 mac = ether_addr_to_u64(e->mac);
+	u32 host_dbs;
+
+	err = priv->l2->read_mcast_pmask(group, &mask);
+	if (err)
+		return err;
+
+	host_dbs = priv->mc_host_dbs[group] & BIT(num);
+	lag_del = priv->mc_lag_del[group] & ports;
+	mask = (mask & ports & ~cpu) | (host_dbs ? cpu : 0);
+	if (!mask)
+		return 0;
+
+	group = otto_fdb_mc_add(priv, mac, to, mask, host_dbs);
+	if (group < 0 && force) {
+		/* All groups may be in use, but this one is about to go */
+		otto_fdb_mc_drop(priv, row, e, num, ports);
+		group = otto_fdb_mc_add(priv, mac, to, mask, host_dbs);
+	}
+	if (group < 0)
+		return group;
+	priv->mc_lag_del[group] |= lag_del;
+
+	return 0;
+}
+
+/* Bridge @num, with @ports, is about to keep a VLAN in VID @to instead of @from:
+ * enter its static addresses and groups there as well. This ends with the first
+ * one there is no room for, unless @force, which goes on without it.
+ */
+int otto_fdb_vlan_copy(struct otto_dsa_priv *priv, unsigned int num, u64 ports,
+		       u16 from, u16 to, bool force)
+{
+	struct otto_l2_entry e = {};
+	struct otto_l2_hold *h;
+	unsigned long idx;
+	int err, row;
+
+	lockdep_assert_held(&priv->reg_mutex);
+	if (from >= OTTO_VLAN_RSV_START)
+		ports = U64_MAX;
+
+	xa_for_each(&priv->l2_holds, idx, h) {
+		if (!h->dest[num] || !otto_l2_holds(priv, h->row, h->seed, &e) || e.rvid != from)
+			continue;
+
+		/* A VID of the pool is in use, whatever VLAN it will stand for */
+		err = otto_fdb_db_add(priv, num, h->dest[num], ether_addr_to_u64(e.mac),
+				      to < OTTO_VLAN_RSV_START ? to : 0, to);
+		if (err && !force)
+			return err;
+		if (err)
+			dev_warn(priv->dev, "VLAN %u: lost the entry of %pM: %d\n", to, e.mac, err);
+	}
+
+	for (row = otto_fdb_mc_next(priv, 0, from, &e); row >= 0;
+	     row = otto_fdb_mc_next(priv, row + 1, from, &e)) {
+		err = otto_fdb_mc_copy(priv, row, &e, num, ports, to, force);
+		if (err && !force)
+			return err;
+		if (err)
+			dev_warn(priv->dev, "VLAN %u: lost the group %pM: %d\n", to, e.mac, err);
+	}
+
+	return 0;
+}
+
+/* The bridge no longer uses @vid. What the switch has learnt is left to the caller. */
+void otto_fdb_vlan_drop(struct otto_dsa_priv *priv, unsigned int num, u64 ports, u16 vid)
+{
+	struct otto_l2_entry e = {};
+	struct otto_l2_hold *h;
+	unsigned long idx;
+
+	lockdep_assert_held(&priv->reg_mutex);
+	if (vid >= OTTO_VLAN_RSV_START)
+		ports = U64_MAX;
+
+	/* The next scan finds the addresses of VLAN uppers again */
+	otto_fdb_vlan_macs_drop(priv, vid);
+
+	xa_for_each(&priv->l2_holds, idx, h)
+		if (h->dest[num] && otto_l2_holds(priv, h->row, h->seed, &e) && e.rvid == vid)
+			otto_fdb_static_drop(priv, h, num, ether_addr_to_u64(e.mac), vid);
+
+	for (int row = otto_fdb_mc_next(priv, 0, vid, &e); row >= 0;
+	     row = otto_fdb_mc_next(priv, row + 1, vid, &e))
+		otto_fdb_mc_drop(priv, row, &e, num, ports);
+}
+
+/* Take the static addresses of bridges that do not use a VLAN out of the table */
+static void otto_fdb_vlan_idle_drop(struct otto_dsa_priv *priv, u16 vid)
+{
+	struct otto_l2_entry e = {};
+	struct otto_l2_hold *h;
+	unsigned long idx;
+
+	xa_for_each(&priv->l2_holds, idx, h) {
+		unsigned long idle = 0;
+		unsigned int num;
+		u16 in = h->vid;
+		u64 mac;
+
+		/* In a VID of the pool is only what one bridge uses */
+		if (!h->fdb || !in || in >= OTTO_VLAN_RSV_START || (vid && in != vid))
+			continue;
+
+		for (num = 1; num < OTTO_DSA_MAX_BRIDGES; num++)
+			if (h->dest[num])
+				idle |= BIT(num);
+		if (idle)
+			idle &= ~otto_vlan_users(priv, in);
+		if (!idle || !otto_l2_holds(priv, h->row, h->seed, &e))
+			continue;
+
+		mac = ether_addr_to_u64(e.mac);
+		for_each_set_bit(num, &idle, OTTO_DSA_MAX_BRIDGES) {
+			int err = 0;
+
+			/* Unless a newer one waits already */
+			if (!otto_fdb_waiting_find(priv, num, mac, in))
+				err = otto_fdb_waiting_add(priv, num, h->dest[num], mac, in);
+			if (err)
+				dev_warn(priv->dev, "VLAN %u: lost the entry of %pM: %d\n",
+					 in, e.mac, err);
+			/* The last one frees the hold */
+			otto_fdb_static_drop(priv, h, num, mac, in);
+		}
+	}
+}
+
+/* Bridges have begun to use VLAN @vid, or no longer do, or any VLAN if @vid is 0. Their
+ * static addresses in it come into the table, or go.
+ */
+void otto_fdb_vlan_users_changed(struct otto_dsa_priv *priv, u16 vid)
+{
+	struct otto_fdb_waiting *w;
+	struct hlist_node *tmp;
+	u8 mac[ETH_ALEN];
+	u32 bridges = 0;
+	int err;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	for (int port = 0; port < priv->r->cpu_port; port++)
+		if (priv->ports[port].bridge_dev)
+			bridges |= BIT(priv->ports[port].bridge_num);
+	if (!vid || (bridges & ~otto_vlan_users(priv, vid)))
+		otto_fdb_vlan_idle_drop(priv, vid);
+
+	hlist_for_each_entry_safe(w, tmp, &priv->fdb_waiting, node) {
+		if ((vid && w->vid != vid) || !(otto_vlan_users(priv, w->vid) & BIT(w->num)))
+			continue;
+
+		err = otto_fdb_static_add(priv, w->num, w->dest, w->mac,
+					  otto_vlan_bridge_vid(priv, w->num, w->vid));
+		if (err) {
+			u64_to_ether_addr(w->mac, mac);
+			dev_warn(priv->dev, "VLAN %u: lost the entry of %pM: %d\n",
+				 w->vid, mac, err);
+		}
+		otto_fdb_waiting_free(w);
+	}
 }
 
 static void otto_fdb_dump_entry(struct seq_file *m, struct otto_dsa_priv *priv,

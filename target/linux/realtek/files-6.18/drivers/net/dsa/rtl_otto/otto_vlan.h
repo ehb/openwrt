@@ -3,6 +3,7 @@
 #ifndef _OTTO_VLAN_H
 #define _OTTO_VLAN_H
 
+#include <linux/if_vlan.h>
 #include <linux/netlink.h>
 #include <linux/types.h>
 #include <net/dsa.h>
@@ -121,12 +122,24 @@ extern const struct otto_vlan_cfg otto_vlan_931x_cfg;
 /*
  * Each offloaded bridge has a reserved VID of its own from a pool at the top of
  * the range: it forwards there without VLAN filtering, and the entries of its
- * database without a VID go there
+ * database without a VID go there. What is left of the pool keeps bridges apart
+ * that have the same VLAN, see otto_vlan_settle().
  */
 #define OTTO_VLAN_BRIDGE_VIDS		16
 #define OTTO_VLAN_RSV_START		(MAX_VLANS - OTTO_VLAN_BRIDGE_VIDS)
+/*
+ * All but 4095, which RTL839x can drop or trap as an error (VLAN_CTRL.EXCPT).
+ * Only a bridge that finds no other VID takes that one.
+ */
+#define OTTO_VLAN_SPLIT_VIDS		(OTTO_VLAN_BRIDGE_VIDS - 1)
+
+/* VLAN @vid of the bridge with number @num, as in priv->split_vlan[] */
+#define OTTO_VLAN_SPLIT(num, vid)	((num) << 16 | (vid))
+#define OTTO_VLAN_SPLIT_NUM(split)	((split) >> 16)
+#define OTTO_VLAN_SPLIT_VID(split)	((split) & VLAN_VID_MASK)
 
 u16 otto_vlan_bridge_vid(struct otto_dsa_priv *priv, unsigned int num, u16 vid);
+u32 otto_vlan_users(struct otto_dsa_priv *priv, u16 vid);
 u16 otto_vlan_user_vid(struct otto_dsa_priv *priv, u16 hw_vid);
 u16 otto_vlan_db_vid(struct otto_dsa_priv *priv, const struct dsa_db *db, u16 vid);
 int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev);
@@ -136,7 +149,7 @@ void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num);
 void otto_vlan_setup(struct otto_dsa_priv *priv);
 void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port);
 void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port);
-bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
+bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u16 vid, u64 members,
 				const struct net_device *bridge);
 int otto_vlan_port_filtering(struct dsa_switch *ds, int port, bool vlan_filtering,
 			     struct netlink_ext_ack *extack);

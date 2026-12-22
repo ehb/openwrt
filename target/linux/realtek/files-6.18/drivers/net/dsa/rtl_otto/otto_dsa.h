@@ -127,6 +127,7 @@ struct otto_dsa_port {
 	bool uc_copy;		/* protected by uc_lm_lock, Linux needs unknown unicast */
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
+	u8 bridge_num;
 	unsigned long rate_police_egress;
 	unsigned long rate_police_ingress;
 	unsigned long storm_bcast;
@@ -466,6 +467,12 @@ struct otto_dsa_priv {
 	u8 bridge_vid_ports[OTTO_DSA_MAX_BRIDGES];
 	unsigned long bridge_vids_used;
 
+	/** @split_vlan: the OTTO_VLAN_SPLIT() a VID of the pool stands for, or 0 */
+	u32 split_vlan[OTTO_VLAN_BRIDGE_VIDS];
+
+	/** @vlan_shared: VLANs in which bridges share their addresses */
+	DECLARE_BITMAP(vlan_shared, MAX_VLANS);
+
 	/** @lagmembers: Port (bit) is part of any LAG */
 	u64 lagmembers;
 
@@ -529,6 +536,7 @@ struct otto_dsa_priv {
 
 	/* What keeps the L2 entries, by L2 index and by key, see otto_fdb.c */
 	struct xarray l2_holds;
+	struct hlist_head fdb_waiting;	/* protected by reg_mutex */
 	DECLARE_HASHTABLE(l2_hold_keys, 10);
 	u64 l2_hold_gen;
 	/* L2 indices below l2_hash_rows name hash table rows, the rest CAM rows */
@@ -548,6 +556,7 @@ struct fdb_update_work {
 	u64 macs[];
 };
 
+int otto_dsa_fast_age_locked(struct otto_dsa_priv *priv, int port, int vid);
 int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid);
 void rtldsa_port_fast_age(struct dsa_switch *ds, int port);
 int otto_dsa_port_from_netdev(const struct net_device *dev, struct otto_dsa_priv *priv);

@@ -4,6 +4,7 @@
 #include <linux/if_bridge.h>
 #include <linux/if_vlan.h>
 #include <linux/regmap.h>
+#include <linux/rtnetlink.h>
 #include <net/dsa.h>
 
 #include "otto_dsa.h"
@@ -158,16 +159,50 @@ static void otto_vlan_port_untagged_set(struct otto_dsa_priv *priv, int port)
  */
 u16 otto_vlan_bridge_vid(struct otto_dsa_priv *priv, unsigned int num, u16 vid)
 {
-	if (vid || num >= OTTO_DSA_MAX_BRIDGES)
-		return vid;
+	/* It changes under both */
+	lockdep_assert(lockdep_is_held(&priv->reg_mutex) || lockdep_rtnl_is_held());
 
-	return priv->bridge_vid[num];
+	if (!vid)
+		return num < OTTO_DSA_MAX_BRIDGES ? priv->bridge_vid[num] : 0;
+
+	for (int i = 0; i < OTTO_VLAN_BRIDGE_VIDS; i++)
+		if (priv->split_vlan[i] == OTTO_VLAN_SPLIT(num, vid))
+			return OTTO_VLAN_RSV_START + i;
+
+	return vid;
 }
 
 /* The other way round: the VID by which the user knows what is in @hw_vid */
 u16 otto_vlan_user_vid(struct otto_dsa_priv *priv, u16 hw_vid)
 {
-	return hw_vid < OTTO_VLAN_RSV_START ? hw_vid : 0;
+	lockdep_assert_held(&priv->reg_mutex);
+
+	if (hw_vid < OTTO_VLAN_RSV_START)
+		return hw_vid;
+
+	return OTTO_VLAN_SPLIT_VID(priv->split_vlan[hw_vid - OTTO_VLAN_RSV_START]);
+}
+
+/* The bridges that look up addresses in VLAN @vid, by their numbers: those that have a
+ * port in it and filter VLANs. Without that, all frames of a bridge are in its own VID.
+ */
+u32 otto_vlan_users(struct otto_dsa_priv *priv, u16 vid)
+{
+	struct otto_vlan_info info;
+	u32 users = 0;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	priv->vlan->tables_read(vid, &info);
+	for (int port = 0; port < priv->r->cpu_port; port++) {
+		struct otto_dsa_port *p = &priv->ports[port];
+
+		if (p->bridge_dev && (info.member_ports & BIT_ULL(port)) &&
+		    br_vlan_enabled(p->bridge_dev))
+			users |= BIT(p->bridge_num);
+	}
+
+	return users;
 }
 
 /* The VID the switch looks up the addresses of a database with */
@@ -224,51 +259,6 @@ int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev)
 	return -EOPNOTSUPP;
 }
 
-/*
- * A bridge takes a VID from the pool with its first port here and gives it
- * back with its last one, whether it filters VLANs or not: its entries without
- * a VID stay in that VID when VLAN filtering changes. The number of bridges
- * DSA numbers does not depend on the pool; with none left, a bridge stays in
- * software (-EOPNOTSUPP).
- */
-int otto_vlan_bridge_vid_get(struct otto_dsa_priv *priv, unsigned int num,
-			     struct netlink_ext_ack *extack)
-{
-	unsigned int slot;
-
-	lockdep_assert_held(&priv->reg_mutex);
-	if (WARN_ON(!num || num >= OTTO_DSA_MAX_BRIDGES))
-		return -EINVAL;
-
-	if (!priv->bridge_vid_ports[num]) {
-		slot = find_first_zero_bit(&priv->bridge_vids_used, OTTO_VLAN_BRIDGE_VIDS);
-		if (slot >= OTTO_VLAN_BRIDGE_VIDS) {
-			NL_SET_ERR_MSG_MOD(extack, "No reserved VID left for another bridge");
-			return -EOPNOTSUPP;
-		}
-		set_bit(slot, &priv->bridge_vids_used);
-		priv->bridge_vid[num] = OTTO_VLAN_RSV_START + slot;
-	}
-	priv->bridge_vid_ports[num]++;
-
-	return 0;
-}
-
-void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num)
-{
-	lockdep_assert_held(&priv->reg_mutex);
-	if (WARN_ON(!num || num >= OTTO_DSA_MAX_BRIDGES || !priv->bridge_vid_ports[num]))
-		return;
-
-	if (--priv->bridge_vid_ports[num])
-		return;
-
-	/* Another bridge may reuse this VID before the next scan. */
-	otto_fdb_vlan_macs_drop(priv, priv->bridge_vid[num]);
-	clear_bit(priv->bridge_vid[num] - OTTO_VLAN_RSV_START, &priv->bridge_vids_used);
-	priv->bridge_vid[num] = 0;
-}
-
 static bool otto_vlan_port_unaware(struct otto_dsa_priv *priv, int port)
 {
 	return port != priv->r->cpu_port && !priv->ports[port].vlan_filtering;
@@ -305,8 +295,9 @@ static void otto_vlan_port_member_set(struct otto_dsa_priv *priv, int port, u16 
 }
 
 /*
- * A port is a member of a reserved VID only while its bridge is VLAN-unaware.
- * Otherwise frames tagged with that VID would pass its ingress filter.
+ * A port is a member of the reserved VID of its bridge only while that is
+ * VLAN-unaware. Otherwise frames tagged with that VID would pass its ingress
+ * filter.
  */
 static void otto_vlan_port_set_unaware_vid(struct otto_dsa_priv *priv, int port, u16 vid)
 {
@@ -349,6 +340,300 @@ static void otto_vlan_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pv
 {
 	priv->ports[port].pvid = pvid;
 	otto_vlan_port_commit_pvid(priv, port);
+}
+
+static u64 otto_vlan_bridge_ports(struct otto_dsa_priv *priv, unsigned int num)
+{
+	struct dsa_port *dp;
+	u64 ports = 0;
+
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		if (dsa_port_bridge_num_get(dp) == num)
+			ports |= BIT_ULL(dp->index);
+
+	return ports;
+}
+
+/*
+ * Only @ports, and the CPU port, are in @hw_vid of the pool, all untagged. Frames
+ * that come in with a tag of @hw_vid pass their ingress filter, which Linux does
+ * not take. They get no further than those with a tag of the VLAN it stands for,
+ * which these ports are in as well.
+ */
+static void otto_vlan_split_ports_set(struct otto_dsa_priv *priv, u16 hw_vid, u64 ports)
+{
+	struct otto_vlan_info info;
+
+	priv->vlan->tables_read(hw_vid, &info);
+	info.member_ports = ports | BIT_ULL(priv->r->cpu_port);
+	info.untagged_ports = ports;
+	priv->vlan->set_untagged(hw_vid, info.untagged_ports);
+	priv->vlan->set_tagged(hw_vid, &info);
+}
+
+/*
+ * otto_vlan_bridge_vid() of VLAN @vid of bridge @num is no longer @from, and its
+ * entries are in the new VID already. Have the frames of its ports follow.
+ */
+static void otto_vlan_split_switch(struct otto_dsa_priv *priv, unsigned int num, u16 vid,
+				   u16 from)
+{
+	u64 ports = otto_vlan_bridge_ports(priv, num);
+
+	for (int port = 0; port < priv->r->cpu_port; port++)
+		if ((ports & BIT_ULL(port)) && priv->ports[port].pvid == vid)
+			otto_vlan_port_commit_pvid(priv, port);
+
+	otto_fdb_vlan_drop(priv, num, ports, from);
+	for (int port = 0; port < priv->r->cpu_port; port++)
+		if (ports & BIT_ULL(port))
+			otto_dsa_fast_age_locked(priv, port, from);
+
+	otto_l3_bridge_changed(priv);
+	otto_l3_isolation_changed(priv);
+	otto_fdb_vlan_macs_changed(priv);
+}
+
+static void otto_vlan_unsplit(struct otto_dsa_priv *priv, unsigned int slot)
+{
+	unsigned int num = OTTO_VLAN_SPLIT_NUM(priv->split_vlan[slot]);
+	u16 vid = OTTO_VLAN_SPLIT_VID(priv->split_vlan[slot]);
+	u16 hw_vid = OTTO_VLAN_RSV_START + slot;
+
+	otto_fdb_vlan_copy(priv, num, 0, hw_vid, vid, true);
+	priv->split_vlan[slot] = 0;
+	otto_vlan_split_switch(priv, num, vid, hw_vid);
+	otto_vlan_split_ports_set(priv, hw_vid, 0);
+	clear_bit(slot, &priv->bridge_vids_used);
+}
+
+/* Those of otto_vlan_users() that have VLAN @vid in @vid itself */
+static u32 otto_vlan_direct(struct otto_dsa_priv *priv, u16 vid)
+{
+	u32 direct = otto_vlan_users(priv, vid);
+
+	for (unsigned int num = 1; num < OTTO_DSA_MAX_BRIDGES; num++)
+		if ((direct & BIT(num)) && otto_vlan_bridge_vid(priv, num, vid) != vid)
+			direct &= ~BIT(num);
+
+	return direct;
+}
+
+/* Say once that the bridges in @direct share VLAN @vid. @full: one could do without */
+static void otto_vlan_shared_report(struct otto_dsa_priv *priv, u16 vid, u32 direct, bool full)
+{
+	if (hweight32(direct) < 2)
+		clear_bit(vid, priv->vlan_shared);
+	else if (!test_and_set_bit(vid, priv->vlan_shared))
+		dev_info(priv->dev, "VLAN %u: %u bridges share its addresses: %s\n", vid,
+			 hweight32(direct), full ? "no reserved VID or no L2 entry is left" :
+			 "each has a tagged port in it, MST or 802.1ad");
+}
+
+/*
+ * Take a VID from the pool. If none is free, take back that of a VLAN which no
+ * other bridge has in the VID of the user any more. This does not happen before
+ * it has to, as the switch then learns the addresses in the VLAN again. A bridge
+ * needs a VID more than a VLAN does: with @force any will do.
+ */
+static unsigned int otto_vlan_pool_get(struct otto_dsa_priv *priv, bool force)
+{
+	unsigned int slot = find_first_zero_bit(&priv->bridge_vids_used, OTTO_VLAN_SPLIT_VIDS);
+
+	for (int i = 0; slot >= OTTO_VLAN_SPLIT_VIDS && i < OTTO_VLAN_SPLIT_VIDS; i++) {
+		if (!priv->split_vlan[i] ||
+		    otto_vlan_direct(priv, OTTO_VLAN_SPLIT_VID(priv->split_vlan[i])))
+			continue;
+		otto_vlan_unsplit(priv, i);
+		slot = i;
+	}
+
+	for (int i = 0; force && slot >= OTTO_VLAN_SPLIT_VIDS && i < OTTO_VLAN_SPLIT_VIDS; i++) {
+		u16 vid = OTTO_VLAN_SPLIT_VID(priv->split_vlan[i]);
+
+		if (!vid)
+			continue;
+		otto_vlan_unsplit(priv, i);
+		otto_vlan_shared_report(priv, vid, otto_vlan_direct(priv, vid), true);
+		slot = i;
+	}
+
+	if (slot >= OTTO_VLAN_SPLIT_VIDS && (!force || test_bit(slot, &priv->bridge_vids_used)))
+		return OTTO_VLAN_BRIDGE_VIDS;
+	set_bit(slot, &priv->bridge_vids_used);
+
+	return slot;
+}
+
+static bool otto_vlan_split(struct otto_dsa_priv *priv, unsigned int num, u16 vid, u64 members)
+{
+	unsigned int slot = otto_vlan_pool_get(priv, false);
+	u64 ports = otto_vlan_bridge_ports(priv, num);
+	u16 hw_vid = OTTO_VLAN_RSV_START + slot;
+
+	if (slot >= OTTO_VLAN_BRIDGE_VIDS)
+		return false;
+
+	if (otto_fdb_vlan_copy(priv, num, ports, vid, hw_vid, false)) {
+		/* Better share the addresses than lose one */
+		otto_fdb_vlan_drop(priv, num, ports, hw_vid);
+		clear_bit(slot, &priv->bridge_vids_used);
+		return false;
+	}
+
+	otto_vlan_split_ports_set(priv, hw_vid, members & ports);
+	priv->split_vlan[slot] = OTTO_VLAN_SPLIT(num, vid);
+	otto_vlan_split_switch(priv, num, vid, vid);
+
+	return true;
+}
+
+/*
+ * Linux has a table of addresses for each VLAN of each bridge, the switch only
+ * one for each VID. Bridges with the same VLAN would share it, and a host that
+ * has the address of another one in the other bridge takes the frames away from
+ * it. A bridge whose ports are all untagged in the VLAN can keep it in a VID of
+ * the pool instead, by their PVID: the frames that leave do not show it. Only
+ * those that come in with a tag are still looked up in the VLAN of the tag.
+ *
+ * The ports in VLAN @vid have changed: one of the bridges at most may keep it
+ * in @vid itself. Bridge @num moves first where there is a choice, the others
+ * keep what they have learnt. RTL83xx cannot do that for a VLAN with tagged
+ * ports, whose frames would leave with the other VID. A bridge with MST or
+ * 802.1ad stays as well. One without VLAN filtering does not count, although
+ * its ports are in the VLANs: its frames are all in the VID of the bridge.
+ */
+static void otto_vlan_settle(struct otto_dsa_priv *priv, u16 vid, unsigned int num)
+{
+	u32 can = 0, fixed = 0, direct;
+	struct otto_vlan_info info;
+	struct dsa_port *dp;
+	bool full = false;
+
+	lockdep_assert_held(&priv->reg_mutex);
+	priv->vlan->tables_read(vid, &info);
+
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		const struct net_device *br = dsa_port_bridge_dev_get(dp);
+		u64 port = BIT_ULL(dp->index);
+
+		if (!br || !br_vlan_enabled(br) || !(info.member_ports & port))
+			continue;
+
+		can |= BIT(dsa_port_bridge_num_get(dp));
+		if (!(info.untagged_ports & port) || priv->ports[dp->index].qinq ||
+		    br_mst_enabled(br))
+			fixed |= BIT(dsa_port_bridge_num_get(dp));
+	}
+	can &= ~fixed;
+
+	for (int i = 0; i < OTTO_VLAN_BRIDGE_VIDS; i++) {
+		unsigned int owner = OTTO_VLAN_SPLIT_NUM(priv->split_vlan[i]);
+
+		if (!owner || OTTO_VLAN_SPLIT_VID(priv->split_vlan[i]) != vid)
+			continue;
+
+		if (can & BIT(owner))
+			otto_vlan_split_ports_set(priv, OTTO_VLAN_RSV_START + i,
+						  info.member_ports &
+						  otto_vlan_bridge_ports(priv, owner));
+		else
+			otto_vlan_unsplit(priv, i);
+	}
+
+	direct = otto_vlan_direct(priv, vid);
+	can &= direct;
+	while (hweight32(direct) > 1 && can) {
+		if (!(can & BIT(num)))
+			num = __ffs(can);
+		can &= ~BIT(num);
+		if (otto_vlan_split(priv, num, vid, info.member_ports))
+			direct &= ~BIT(num);
+		else
+			full = true;
+	}
+
+	otto_vlan_shared_report(priv, vid, direct, full);
+}
+
+/*
+ * @port has a new setting of VLAN filtering, like its bridge, whose VLANs count
+ * only with it. DSA changes one port after the other, and the bridge before
+ * them: work out all its VLANs anew with the first one.
+ */
+static void otto_vlan_bridge_settle(struct otto_dsa_priv *priv, int port)
+{
+	unsigned int num = dsa_port_bridge_num_get(dsa_to_port(priv->ds, port));
+	struct otto_vlan_info info;
+	u64 ports;
+
+	if (!num)
+		return;
+
+	ports = otto_vlan_bridge_ports(priv, num);
+	for (int i = 0; i < priv->r->cpu_port; i++)
+		if (i != port && (ports & BIT_ULL(i)) &&
+		    priv->ports[i].vlan_filtering == priv->ports[port].vlan_filtering)
+			return;
+
+	for (int vid = 1; vid < OTTO_VLAN_RSV_START; vid++) {
+		cond_resched();
+		priv->vlan->tables_read(vid, &info);
+		if (info.member_ports & ports)
+			otto_vlan_settle(priv, vid, num);
+	}
+	otto_fdb_vlan_users_changed(priv, 0);
+}
+
+/*
+ * A bridge takes a VID from the pool with its first port here and gives it
+ * back with its last one, whether it filters VLANs or not: its entries without
+ * a VID stay in that VID when VLAN filtering changes. The number of bridges
+ * DSA numbers does not depend on the pool; with none left, a bridge stays in
+ * software (-EOPNOTSUPP).
+ */
+int otto_vlan_bridge_vid_get(struct otto_dsa_priv *priv, unsigned int num,
+			     struct netlink_ext_ack *extack)
+{
+	unsigned int slot;
+
+	lockdep_assert_held(&priv->reg_mutex);
+	if (WARN_ON(!num || num >= OTTO_DSA_MAX_BRIDGES))
+		return -EINVAL;
+
+	if (!priv->bridge_vid_ports[num]) {
+		slot = otto_vlan_pool_get(priv, true);
+		if (slot >= OTTO_VLAN_BRIDGE_VIDS) {
+			NL_SET_ERR_MSG_MOD(extack, "No reserved VID left for another bridge");
+			return -EOPNOTSUPP;
+		}
+		priv->bridge_vid[num] = OTTO_VLAN_RSV_START + slot;
+	}
+	priv->bridge_vid_ports[num]++;
+
+	return 0;
+}
+
+void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num)
+{
+	lockdep_assert_held(&priv->reg_mutex);
+	if (WARN_ON(!num || num >= OTTO_DSA_MAX_BRIDGES || !priv->bridge_vid_ports[num]))
+		return;
+
+	if (--priv->bridge_vid_ports[num])
+		return;
+
+	/* DSA has taken the VLANs off the last port. The next bridge gets this
+	 * number, and must not find one of them.
+	 */
+	for (int i = 0; i < OTTO_VLAN_BRIDGE_VIDS; i++)
+		if (OTTO_VLAN_SPLIT_NUM(priv->split_vlan[i]) == num)
+			otto_vlan_unsplit(priv, i);
+
+	/* Another bridge may reuse this VID before the next scan. */
+	otto_fdb_vlan_macs_drop(priv, priv->bridge_vid[num]);
+	clear_bit(priv->bridge_vid[num] - OTTO_VLAN_RSV_START, &priv->bridge_vids_used);
+	priv->bridge_vid[num] = 0;
 }
 
 static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
@@ -1188,6 +1473,7 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 
 	priv->ports[port].vlan_filtering = vlan_filtering;
 	otto_vlan_port_commit_pvid(priv, port);
+	otto_vlan_bridge_settle(priv, port);
 
 	/* Do we need to do something to the CPU-Port, too? */
 	mutex_unlock(&priv->reg_mutex);
@@ -1200,7 +1486,7 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 }
 
 /* Unicast lookups use MAC and VID across the whole switch. */
-bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
+bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u16 vid, u64 members,
 				const struct net_device *bridge)
 {
 	struct net_device *other;
@@ -1213,6 +1499,10 @@ bool otto_vlan_has_other_bridge(struct dsa_switch *ds, u64 members,
 
 		/* A VLAN-unaware bridge looks up its reserved VID only */
 		if (!br_vlan_enabled(other))
+			continue;
+
+		/* Nor does one that keeps the VLAN in a VID of its own */
+		if (otto_vlan_bridge_vid(ds->priv, dsa_port_bridge_num_get(dp), vid) != vid)
 			continue;
 
 		if (members & BIT_ULL(dp->index))
@@ -1241,9 +1531,10 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 		       const struct switchdev_obj_port_vlan *vlan,
 		       struct netlink_ext_ack *extack)
 {
-	struct otto_vlan_info info;
+	unsigned int num = dsa_port_bridge_num_get(dsa_to_port(ds, port));
 	struct otto_dsa_priv *priv = ds->priv;
 	struct net_device *bridge_dev;
+	struct otto_vlan_info info;
 	int proto;
 
 	pr_debug("%s port %d, vid %d, flags %x\n",
@@ -1284,8 +1575,6 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 			NL_SET_ERR_MSG_MOD(extack, "VLAN is in use by a bridge with another VLAN protocol");
 			return -EBUSY;
 		}
-		if (bridge_dev && otto_vlan_has_other_bridge(ds, info.member_ports, bridge_dev))
-			otto_fdb_vlan_macs_drop(priv, vlan->vid);
 		priv->vlan_proto[vlan->vid] = proto;
 	}
 
@@ -1326,6 +1615,14 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 
 	priv->vlan->set_tagged(vlan->vid, &info);
 	pr_debug("Member ports, VLAN %d: %llx\n", vlan->vid, info.member_ports);
+
+	if (dsa_is_user_port(ds, port)) {
+		otto_vlan_settle(priv, vlan->vid, num);
+		otto_fdb_vlan_users_changed(priv, vlan->vid);
+		if (bridge_dev && otto_vlan_bridge_vid(priv, num, vlan->vid) == vlan->vid &&
+		    otto_vlan_has_other_bridge(ds, vlan->vid, info.member_ports, bridge_dev))
+			otto_fdb_vlan_macs_drop(priv, vlan->vid);
+	}
 
 	mutex_unlock(&priv->reg_mutex);
 	otto_fdb_vlan_macs_changed(priv);
@@ -1391,12 +1688,17 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 	priv->vlan->set_tagged(vlan->vid, &info);
 	pr_debug("Member ports, VLAN %d: %llx\n", vlan->vid, info.member_ports);
 
+	if (dsa_is_user_port(ds, port)) {
+		unsigned int num = dsa_port_bridge_num_get(dsa_to_port(ds, port));
+
+		/* The bridge forgets what it has learnt there as well */
+		otto_dsa_fast_age_locked(priv, port, otto_vlan_bridge_vid(priv, num, vlan->vid));
+		otto_vlan_settle(priv, vlan->vid, num);
+		otto_fdb_vlan_users_changed(priv, vlan->vid);
+	}
+
 	mutex_unlock(&priv->reg_mutex);
 	otto_fdb_vlan_macs_changed(priv);
-
-	/* The bridge forgets what it has learnt there as well */
-	if (dsa_is_user_port(ds, port))
-		otto_dsa_fast_age(priv, port, vlan->vid);
 
 	return 0;
 }

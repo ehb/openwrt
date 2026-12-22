@@ -20,6 +20,10 @@ int otto_fdb_lag_del(struct dsa_switch *ds, struct dsa_lag lag,
 		     const unsigned char *addr, u16 vid,
 		     const struct dsa_db db);
 void otto_fdb_lag_primary_move(struct otto_dsa_priv *priv, int old, int new);
+int otto_fdb_vlan_copy(struct otto_dsa_priv *priv, unsigned int num, u64 ports,
+		       u16 from, u16 to, bool force);
+void otto_fdb_vlan_users_changed(struct otto_dsa_priv *priv, u16 vid);
+void otto_fdb_vlan_drop(struct otto_dsa_priv *priv, unsigned int num, u64 ports, u16 vid);
 int otto_fdb_port_dump(struct dsa_switch *ds, int port,
 		       dsa_fdb_dump_cb_t *cb, void *data);
 int otto_fdb_port_mdb_add(struct dsa_switch *ds, int port,
