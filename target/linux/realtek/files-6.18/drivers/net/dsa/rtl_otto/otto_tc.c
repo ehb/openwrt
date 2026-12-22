@@ -189,9 +189,19 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 
 		dev_dbg(priv->dev, "match VLAN\n");
 		flow_rule_match_vlan(rule, &match);
-		if (match.mask->vlan_priority || match.mask->vlan_dei ||
-		    match.mask->vlan_eth_type)
+		if (match.mask->vlan_priority || match.mask->vlan_dei)
 			return -EOPNOTSUPP;
+		/* cls_flower has the type behind the tag in KEY_BASIC as well,
+		 * which the frame type was taken from
+		 */
+		if (match.mask->vlan_eth_type) {
+			struct flow_match_basic basic;
+
+			flow_rule_match_basic(rule, &basic);
+			if (basic.mask->n_proto != match.mask->vlan_eth_type ||
+			    basic.key->n_proto != match.key->vlan_eth_type)
+				return -EOPNOTSUPP;
+		}
 		/* cls_flower sets a full vlan_tpid mask for every VLAN-ethertype
 		 * rule; only reject a TPID the PIE cannot match on.
 		 */
