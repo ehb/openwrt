@@ -225,6 +225,13 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			flow->rule.itag = match.key->vlan_id;
 			flow->rule.itag_m = match.mask->vlan_id;
 		}
+	} else if (flow->rule.frame_type_m && !otto_tc_rule_is_nft(rule)) {
+		/* For tc the protocol of a tagged frame is that of its tag, but
+		 * the PIE takes the frame type from behind it: match no tagged
+		 * one. nft looks behind the tag as well.
+		 */
+		flow->rule.itag_exist_m = true;
+		flow->rule.otag_exist_m = true;
 	}
 
 	/* cls_flower keeps IPv4 and IPv6 addresses in one union, so an IPv4
