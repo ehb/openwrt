@@ -26,7 +26,7 @@
 #define RTL931X_REMAP_DSCP(p)			(0x9034 + (((p) / 10) * 4))
 
 #define RTL838X_QM_INTPRI2QID_CTRL		(0x5F00)
-#define RTL839X_QM_INTPRI2QID_CTRL(q)		(0x1110 + (q << 2))
+#define RTL839X_QM_INTPRI2QID_CTRL(qnum)	(0x1110 + ((qnum) << 2)) /* qnum: queues - 1 */
 #define RTL839X_QM_PORT_QNUM(p)			(0x1130 + (((p / 10) << 2)))
 #define RTL839X_PRI_SEL_PORT_PRI(p)		(0x10A8 + (((p / 10) << 2)))
 #define RTL839X_QM_PKT2CPU_INTPRI_MAP		(0x1154)
@@ -157,7 +157,6 @@ static const struct otto_qos_trust otto_qos_93xx_trust[] = {
 	{ 0 },
 };
 
-static int otto_qos_max_available_queue[] = {0, 1, 2, 3, 4, 5, 6, 7};
 static int otto_qos_default_queue_weights[] = {1, 1, 1, 1, 1, 1, 1, 1};
 
 u32 otto_qos_838x_get_egress_rate(struct otto_dsa_priv *priv, int port)
@@ -248,19 +247,6 @@ int otto_qos_839x_set_egress_rate(struct otto_dsa_priv *priv, int port, u32 rate
 	return old_rate;
 }
 
-static void otto_qos_839x_setup_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
-{
-	u32 old = 0;
-
-	regmap_read(priv->map, RTL839X_QM_INTPRI2QID_CTRL(0), &old);
-	pr_info("Current Intprio2queue setting: %08x\n", old);
-	for (int i = 0; i < MAX_PRIOS; i++) {
-		int q = min_queues[i];
-
-		regmap_write(priv->map, RTL839X_QM_INTPRI2QID_CTRL(q), i << (q * 3));
-	}
-}
-
 /* Give each internal priority the queue of the same number */
 static void otto_qos_set_prio2queue(struct otto_dsa_priv *priv, int reg)
 {
@@ -270,12 +256,6 @@ static void otto_qos_set_prio2queue(struct otto_dsa_priv *priv, int reg)
 		v |= i << (i * 3);
 
 	regmap_write(priv->map, reg, v);
-}
-
-static void otto_qos_839x_setup_default_prio2queue(struct otto_dsa_priv *priv)
-{
-	otto_qos_839x_setup_prio2queue_matrix(priv, otto_qos_max_available_queue);
-	otto_qos_set_prio2queue(priv, RTL839X_QM_PKT2CPU_INTPRI_MAP);
 }
 
 /* Sets the output queue assigned to a port, the port can be the CPU-port */
@@ -551,7 +531,9 @@ static void otto_qos_839x_init(struct otto_dsa_priv *priv)
 	pr_info("Setting up RTL839X QoS\n");
 	regmap_read(priv->map, RTL839X_PRI_SEL_TBL_CTRL(0), &v);
 	pr_info("RTL839X_PRI_SEL_TBL_CTRL(i): %08x\n", v);
-	otto_qos_839x_setup_default_prio2queue(priv);
+	/* One register for each number of queues, and all ports have eight */
+	otto_qos_set_prio2queue(priv, RTL839X_QM_INTPRI2QID_CTRL(MAX_PRIOS - 1));
+	otto_qos_set_prio2queue(priv, RTL839X_QM_PKT2CPU_INTPRI_MAP);
 
 	for (int port = 0; port <= priv->r->cpu_port; port++)
 		otto_qos_839x_set_egress_queue(priv, port, 7);
