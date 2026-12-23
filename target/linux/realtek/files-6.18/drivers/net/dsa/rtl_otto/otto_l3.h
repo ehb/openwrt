@@ -86,6 +86,7 @@ struct otto_l3_nexthop {
 	u64 l2_seed;	/* Seed the entry at l2_id was claimed on */
 	u64 gw;		/* The gateway MAC address packets are forwarded to */
 	int if_id;	/* Interface (into L3_EGR_INTF_IDX) */
+	int lag;	/* ifindex of the LAG the gateway is behind, 0 for none */
 	int dmac_id;	/* Gateway MAC entry the L2 entry names, or route id */
 	u64 l2_hold;	/* Hold on the entry at l2_id, 0 for none */
 };

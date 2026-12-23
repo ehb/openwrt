@@ -449,6 +449,9 @@ struct otto_dsa_priv {
 	 */
 	int lag_primary[MAX_LAGS];
 
+	/** @lag_ifindex: interface of a LAG that has members, 0 outside init_net */
+	int lag_ifindex[MAX_LAGS];
+
 	/**
 	 * @lag_non_primary: Port (bit) is part of any LAG but not the
 	 * first/primary port which needs to be added in the port matrix

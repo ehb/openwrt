@@ -193,6 +193,42 @@ int otto_lag_find_group_from_port(struct otto_dsa_priv *priv, int port)
 	return -ENOENT;
 }
 
+/* The lowest one of @members that transmits, -ENOENT without one */
+static int otto_lag_tx_port(struct otto_dsa_priv *priv, u64 members)
+{
+	for (int p = 0; p < ARRAY_SIZE(priv->ports); p++)
+		if ((members & BIT_ULL(p)) && priv->ports[p].dp &&
+		    priv->ports[p].dp->lag_tx_enabled)
+			return p;
+
+	return -ENOENT;
+}
+
+/**
+ * otto_lag_port_from_ifindex() - Find the port that stands for a LAG
+ * @priv: private data of rtldsa switch
+ * @ifindex: interface of the LAG in init_net
+ *
+ * Caller must hold priv->reg_mutex.
+ *
+ * Return: primary member of the LAG, -ENOENT when the switch does not offload it or
+ * none of its members here transmits
+ */
+int otto_lag_port_from_ifindex(struct otto_dsa_priv *priv, int ifindex)
+{
+	lockdep_assert_held(&priv->reg_mutex);
+
+	for (int group = 0; group < priv->ds->num_lag_ids; group++) {
+		u64 members = priv->lags_port_members[group];
+
+		if (members && priv->lag_ifindex[group] == ifindex &&
+		    otto_lag_tx_port(priv, members) >= 0)
+			return priv->lag_primary[group];
+	}
+
+	return -ENOENT;
+}
+
 /**
  * otto_lag_93xx_prepare_fdb() - Prepare fdb entry for LAG
  * @e: L2 entry data
@@ -286,22 +322,13 @@ static void otto_lag_mc_del_forget(struct otto_dsa_priv *priv, int port)
  */
 static void otto_lag_primary_update(struct otto_dsa_priv *priv, int group)
 {
-	u64 members = priv->lags_port_members[group];
 	int old = priv->lag_primary[group];
-	int new = -1;
-	int p;
+	int new;
 
 	if (!priv->lag->tx_uses_member_mask || old < 0)
 		return;
 
-	for (p = 0; p < ARRAY_SIZE(priv->ports); p++) {
-		if ((members & BIT_ULL(p)) && priv->ports[p].dp &&
-		    priv->ports[p].dp->lag_tx_enabled) {
-			new = p;
-			break;
-		}
-	}
-
+	new = otto_lag_tx_port(priv, priv->lags_port_members[group]);
 	if (new < 0 || new == old)
 		return;
 
@@ -350,6 +377,8 @@ int otto_lag_port_change(struct dsa_switch *ds, int port)
 	}
 
 	otto_lag_primary_update(priv, lag_group);
+	/* Routes through the LAG need a member that transmits */
+	otto_l3_port_changed(priv, priv->lag_primary[lag_group]);
 	mutex_unlock(&priv->reg_mutex);
 
 	/* ... and let it forward again only once it is back in the trunk */
@@ -475,9 +504,11 @@ int otto_lag_port_join(struct dsa_switch *ds, int port, struct dsa_lag lag,
 	else
 		priv->lag_non_primary |= BIT_ULL(port);
 
-	priv->lagmembers |= BIT_ULL(port);
-	otto_iso_lag_changed(priv, priv->lags_port_members[group]);
+	/* Those of the port, before it counts as a member: the LAG keeps its own */
 	otto_fdb_port_nexthops_unpin(priv, port);
+	priv->lagmembers |= BIT_ULL(port);
+	priv->lag_ifindex[group] = net_eq(dev_net(lag.dev), &init_net) ? lag.dev->ifindex : 0;
+	otto_iso_lag_changed(priv, priv->lags_port_members[group]);
 	pr_debug("lag_members = %llX\n", priv->lagmembers);
 
 out:
@@ -489,6 +520,10 @@ out:
 	 */
 	if (!err && dp)
 		otto_stp_port_state_set(ds, port, dp->stp_state);
+
+	/* A route through a LAG without a port here waits for one */
+	if (!err)
+		otto_l3_bridge_changed(priv);
 
 	return err;
 }
