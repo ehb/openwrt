@@ -11,9 +11,6 @@
 #include "otto_qos.h"
 #include "otto_dsa.h"
 
-#define RTL838X_SCHED_P_EGR_RATE_CTRL(p)	(0xC008 + (((p) << 7)))
-#define RTL838X_SCHED_P_EGR_RATE_MAX		GENMASK(17, 0)
-
 /* QoS */
 #define RTL930X_PRI_SEL_PORT_PRI(p)		(0x9AE8 + (((p) / 10) * 4))
 #define RTL931X_PRI_SEL_PORT_PRI(p)		(0x900C + (((p) / 10) * 4))
@@ -61,7 +58,6 @@
 #define   RTL838X_SCHED_Q_BORW_TKN		BIT(8)
 #define   RTL838X_SCHED_Q_STRICT		BIT(7)
 #define   RTL838X_SCHED_Q_WEIGHT		GENMASK(6, 0)
-#define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
 #define RTL838X_FC_P_EGR_THR(p)			(0xB7F0 + (((p) >> 4) << 2))
 #define   RTL838X_FC_P_EGR_THR_SET(p, set)	((set) << (((p) & 0xf) << 1))
@@ -525,13 +521,13 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	 * On all ports set scheduler type to WFQ. WFQ needs the egress leaky bucket of the
 	 * port: without it the port serves its queues in strict priority and ignores the
 	 * weights. Set the rate to the maximum, which does not limit, so that no rate left
-	 * behind takes effect with the bucket.
+	 * behind takes effect with the bucket, and switch off the buckets of the queues.
 	 */
 	for (int i = 0; i <= priv->r->cpu_port; i++) {
 		regmap_write(priv->map, RTL838X_SCHED_P_TYPE_CTRL(i), 0);
 		regmap_write(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(i),
 			     RTL838X_SCHED_P_EGR_RATE_MAX);
-		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
+		regmap_write(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8));
 	}
 
 	dsa_switch_for_each_user_port(dp, priv->ds)
