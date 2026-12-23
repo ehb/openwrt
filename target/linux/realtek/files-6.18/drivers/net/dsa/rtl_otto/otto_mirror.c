@@ -106,6 +106,7 @@ static int otto_mirror_931x_get_config(struct otto_mirror_config *config, int gr
 
 const struct otto_mirror_cfg otto_mirror_838x_cfg = {
 	.get_config = otto_mirror_838x_get_config,
+	.set_target = otto_qos_838x_set_mirror_target,
 	.pie_group = true,
 };
 
@@ -178,6 +179,9 @@ static void otto_mirror_group_release(struct otto_dsa_priv *priv, int group,
 			return;
 	}
 
+	/* The target of a group for samples is the CPU port, it keeps its thresholds */
+	if (priv->mirror->set_target && priv->mirror_group_ports[group] != priv->r->cpu_port)
+		priv->mirror->set_target(priv, priv->mirror_group_ports[group], false);
 	priv->mirror_group_ports[group] = -1;
 	regmap_write(priv->map, config->ctrl, 0);
 	if (priv->mirror_group_rate[group])
@@ -308,6 +312,8 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 
 		regmap_set_bits(priv->map, pm_reg + pm_offset, pm_bit);
 		priv->mirror_group_ports[group] = mirror->to_local_port;
+		if (priv->mirror->set_target)
+			priv->mirror->set_target(priv, mirror->to_local_port, true);
 		if (ingress)
 			priv->ports[port].ingress_mirrors++;
 	}
@@ -372,6 +378,8 @@ int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 
 		regmap_write(priv->map, config.ctrl, config.val);
 		priv->mirror_group_ports[group] = port;
+		if (priv->mirror->set_target)
+			priv->mirror->set_target(priv, port, true);
 		priv->mirror_group_flower[group]++;
 	}
 

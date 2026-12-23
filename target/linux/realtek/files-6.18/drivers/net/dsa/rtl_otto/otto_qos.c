@@ -70,6 +70,8 @@
 #define RTL838X_FC_Q_EGR_DROP_THR(set, q)	(0xB808 + ((set) << 4) + (((7 - (q)) >> 1) << 2))
 #define   RTL838X_FC_Q_EGR_DROP_THR_ODD		GENMASK(26, 16)
 #define   RTL838X_FC_Q_EGR_DROP_THR_EVEN	GENMASK(10, 0)
+/* Set 0 is for the user ports, set 1 for the CPU port */
+#define RTL838X_FC_SET_MIRROR			2
 
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))
 #define RTL931X_PRI_SEL_TBL_CTRL(group)		(0x9074 + ((group) * 8))
@@ -458,26 +460,46 @@ out:
 		dev_err(priv->dev, "Failed to set queue weights on port %d: %d\n", port, err);
 }
 
+static void otto_qos_838x_set_queue_thresholds(struct otto_dsa_priv *priv, int set, u32 thr)
+{
+	for (int q = 0; q < MAX_PRIOS; q += 2)
+		regmap_update_bits(priv->map, RTL838X_FC_Q_EGR_DROP_THR(set, q),
+				   RTL838X_FC_Q_EGR_DROP_THR_ODD | RTL838X_FC_Q_EGR_DROP_THR_EVEN,
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_ODD, thr) |
+				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_EVEN, thr));
+}
+
 /* Under congestion every queue loses what exceeds its threshold. The default of 36
  * pages suits 28 ports with one busy queue each: 28 * 36 is about the upper global
  * threshold of 984. With fewer ports each queue can have more, up to 123 pages: then
  * all eight queues of a single port still fit into the 984.
+ *
+ * Mirrored frames are lost above the threshold at any time, so the target of a mirror
+ * group gets 200 pages, enough for a burst of 33 full-size frames. The four targets with
+ * one full queue each stay below the lower global threshold of 816, and all eight queues
+ * of one target below the 1992 where the switch drops everything.
  */
 static void otto_qos_838x_set_fc_thresholds(struct otto_dsa_priv *priv)
 {
 	u32 thr = max(984 / max(otto_dsa_num_user_ports(priv), 8), 36);
 	int cpu_port = priv->r->cpu_port;
 
-	for (int q = 0; q < MAX_PRIOS; q += 2)
-		regmap_update_bits(priv->map, RTL838X_FC_Q_EGR_DROP_THR(0, q),
-				   RTL838X_FC_Q_EGR_DROP_THR_ODD | RTL838X_FC_Q_EGR_DROP_THR_EVEN,
-				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_ODD, thr) |
-				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_EVEN, thr));
+	otto_qos_838x_set_queue_thresholds(priv, 0, thr);
+	otto_qos_838x_set_queue_thresholds(priv, RTL838X_FC_SET_MIRROR, 200);
 
 	/* The CPU port drops by its threshold at any time: set 1 keeps the default for it */
 	regmap_update_bits(priv->map, RTL838X_FC_P_EGR_THR(cpu_port),
 			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 3),
 			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 1));
+}
+
+void otto_qos_838x_set_mirror_target(struct otto_dsa_priv *priv, int port, bool target)
+{
+	int set = target ? RTL838X_FC_SET_MIRROR : 0;
+
+	regmap_update_bits(priv->map, RTL838X_FC_P_EGR_THR(port),
+			   RTL838X_FC_P_EGR_THR_SET(port, 3),
+			   RTL838X_FC_P_EGR_THR_SET(port, set));
 }
 
 int otto_qos_838x_queue_threshold_get(struct otto_dsa_priv *priv, int port, int queue, u32 *pages)
