@@ -460,6 +460,8 @@ struct otto_dsa_priv {
 	bool tc_initialized;
 	struct dentry *tc_debugfs;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
+	struct list_head tc_redirects;	/* under tc_flow_lock, see otto_tc_redirects_update() */
+	struct delayed_work tc_ports_work;
 	struct list_head tc_flows;	/* flower rules with a PIE entry, under tc_flow_lock */
 	struct otto_meter meters[OTTO_METERS];
 	struct rtl83xx_flow **tc_rows;	/* the one in each PIE entry for tc, under tc_flow_lock */

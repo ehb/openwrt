@@ -461,6 +461,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 
 	mutex_unlock(&priv->reg_mutex);
 	otto_l3_bridge_changed(priv);
+	otto_tc_redirects_update(priv, 0);
 
 	return 0;
 }
@@ -472,6 +473,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 
 	pr_debug("%s %x: %d", __func__, (u32)priv, port);
 
+	otto_tc_redirects_update(priv, BIT_ULL(port));
 	mutex_lock(&priv->reg_mutex);
 
 	otto_dsa_update_port_member(priv, port, bridge.dev, false);
@@ -669,9 +671,12 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 
 		priv->ports[port].isolated = !!(cached_flags & BR_ISOLATED);
 
+		if (cached_flags & BR_ISOLATED)
+			otto_tc_redirects_update(priv, BIT_ULL(port));
 		mutex_lock(&priv->reg_mutex);
 		otto_dsa_update_port_member(priv, port, bridge_dev, true);
 		mutex_unlock(&priv->reg_mutex);
+		otto_tc_redirects_update(priv, 0);
 	}
 
 	return 0;
@@ -691,6 +696,7 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 	otto_l3_bridge_changed(priv);
 	otto_l3_isolation_changed(priv);
 	otto_fdb_vlan_macs_changed(priv);
+	otto_tc_redirects_update(priv, 0);
 
 	return 0;
 }

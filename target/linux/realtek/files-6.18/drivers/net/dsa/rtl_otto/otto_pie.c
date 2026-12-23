@@ -781,6 +781,19 @@ int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int i
 	return 0;
 }
 
+/* Write a rule again in its place with other actions, which only the head of a pair has */
+int otto_pie_rule_update(struct otto_dsa_priv *priv, const struct pie_rule *pr)
+{
+	struct pie_rule head = *pr, tail;
+
+	if (otto_pie_rule_rows(pr) == 2)
+		otto_pie_rule_split(pr, &head, &tail);
+
+	guard(mutex)(&priv->pie_mutex);
+
+	return otto_pie_row_write(priv, pr->id, &head);
+}
+
 /* The registers of a user template hold the IDs of its 12 fields */
 #define PIE_USER_TEMPLATE_WORDS		DIV_ROUND_UP(N_FIXED_FIELDS, 5)
 
@@ -1332,6 +1345,7 @@ static const u8 rtl838x_block_templates[][3] = {
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
 	.spm_tells_lag_members = true,
+	.tagst_keep = true,
 	.regions = {
 		[OTTO_PIE_COPY] = { RTL838X_PIE_COPY_FIRST, OTTO_PIE_COPY_RULES },
 		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL838X_GATE_FIRST, 0), 1 },

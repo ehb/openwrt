@@ -31,6 +31,8 @@ struct rtl83xx_flow {
 	unsigned long cookie;
 	struct rhash_head node;
 	struct rcu_head rcu_head;
+	struct list_head redirect;	/* in tc_redirects, empty if it is none */
+	bool stale;			/* the last write failed, the switch may have the old rule */
 	struct list_head list;
 	struct list_head move;
 	struct otto_dsa_priv *priv;
@@ -640,7 +642,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 				return port;
 			}
 
-			if (act->id == FLOW_ACTION_REDIRECT || !priv->mirror->pie_group) {
+			if (!priv->mirror->pie_group) {
 				flow->rule.fwd_sel = true;
 				flow->rule.fwd_data = port;
 				if (act->id == FLOW_ACTION_REDIRECT)
@@ -654,7 +656,9 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			if (flow->unmatched)
 				break;
 			/* A copy through the forwarding action would take over the
-			 * forwarding decision of the L3 rules in later blocks.
+			 * forwarding decision of the L3 rules in later blocks. A
+			 * redirect needs the group where that action does not reach
+			 * the target, see otto_tc_redirect_forwards().
 			 */
 			err = otto_mirror_group_get(priv, port);
 			if (err < 0) {
@@ -665,6 +669,14 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			}
 			flow->rule.mir_sel = true;
 			flow->rule.mir_data = err;
+			if (act->id == FLOW_ACTION_REDIRECT) {
+				flow->rule.drop = true;
+				flow->rule.fwd_data = port;
+				flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+				flow->rule.tagst_data = RTL838X_PIE_TAGST_KEEP;
+				otto_tc_flow_bypass_all(flow);
+				list_add(&flow->redirect, &priv->tc_redirects);
+			}
 			break;
 
 		default:
@@ -674,6 +686,88 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	}
 
 	return 0;
+}
+
+/* A redirect has two ways to its target. The forwarding action sends the frame on as the
+ * bridge would, but only to ports that port isolation lets the ingress port reach, and with
+ * the tag the target has for the VLAN unless the rule can keep it. A frame that is dropped
+ * and mirrored arrives at any port and unchanged, but the switch stops mirroring while the
+ * target is congested: part of a burst to a slower port gets lost.
+ */
+static bool otto_tc_redirect_forwards(struct otto_dsa_priv *priv,
+				      const struct rtl83xx_flow *flow, u64 leaving)
+{
+	const struct otto_dsa_port *p = &priv->ports[flow->rule.key.spn];
+	u64 target = BIT_ULL(flow->rule.fwd_data);
+
+	guard(mutex)(&priv->reg_mutex);
+
+	return flow->rule.key.spn != flow->rule.fwd_data && (p->pm & target) &&
+	       !((BIT_ULL(flow->rule.key.spn) | target) & (leaving | priv->lagmembers)) &&
+	       (priv->pie->tagst_keep || !p->vlan_filtering);
+}
+
+static void otto_tc_redirect_set(struct otto_dsa_priv *priv, struct pie_rule *pr, bool forward)
+{
+	pr->fwd_sel = forward;
+	pr->tagst_sel = forward && priv->pie->tagst_keep;
+	pr->drop = !forward;
+	pr->mir_sel = !forward;
+}
+
+static void otto_tc_flow_rewrite(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	int err = otto_pie_rule_update(priv, &flow->rule);
+
+	flow->stale = err;
+	if (!err)
+		return;
+
+	dev_err(priv->dev, "rule of port %d not updated: %d\n", flow->rule.key.spn, err);
+	queue_delayed_work(priv->wq, &priv->tc_ports_work, 5 * HZ);
+}
+
+/* The ports a port may send to, or its VLAN filtering, have changed: write the redirects
+ * again that have to take the other way now. Before a port in @leaving loses its bridge or
+ * is isolated, so that no frame gets lost in between.
+ */
+void otto_tc_redirects_update(struct otto_dsa_priv *priv, u64 leaving)
+{
+	struct rtl83xx_flow *flow;
+
+	if (!priv->tc_initialized)
+		return;
+
+	guard(mutex)(&priv->tc_flow_lock);
+
+	list_for_each_entry(flow, &priv->tc_redirects, redirect) {
+		bool forward = otto_tc_redirect_forwards(priv, flow, leaving);
+
+		if (forward == flow->rule.fwd_sel && !flow->stale)
+			continue;
+
+		otto_tc_redirect_set(priv, &flow->rule, forward);
+		otto_tc_flow_rewrite(priv, flow);
+	}
+}
+
+static void otto_tc_ports_work(struct work_struct *work)
+{
+	struct otto_dsa_priv *priv = container_of(to_delayed_work(work), struct otto_dsa_priv,
+						  tc_ports_work);
+
+	/* The bridge of a port changes under RTNL */
+	rtnl_lock();
+	otto_tc_redirects_update(priv, 0);
+	rtnl_unlock();
+}
+
+/* A redirect holds its mirror group also while it does not use it */
+static void otto_tc_flow_mirror_put(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	if (flow->rule.mir_sel || !list_empty(&flow->redirect))
+		otto_mirror_group_put(priv, flow->rule.mir_data);
+	list_del_init(&flow->redirect);
 }
 
 static const struct rhashtable_params tc_ht_params = {
@@ -1036,6 +1130,8 @@ int otto_tc_init(struct otto_dsa_priv *priv)
 		return err;
 
 	mutex_init(&priv->tc_flow_lock);
+	INIT_LIST_HEAD(&priv->tc_redirects);
+	INIT_DELAYED_WORK(&priv->tc_ports_work, otto_tc_ports_work);
 	INIT_LIST_HEAD(&priv->tc_flows);
 	INIT_DELAYED_WORK(&priv->drops_work, otto_tc_drops_poll);
 	priv->tc_initialized = true;
@@ -1092,8 +1188,7 @@ static void otto_tc_flow_free(void *ptr, void *arg)
 		otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
 		otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
 		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
-		if (flow->rule.mir_sel)
-			otto_mirror_group_put(priv, flow->rule.mir_data);
+		otto_tc_flow_mirror_put(priv, flow);
 		if (flow->rule.meter_sel)
 			otto_tc_meter_put(priv, flow);
 	}
@@ -1112,6 +1207,7 @@ void otto_tc_cleanup(struct otto_dsa_priv *priv)
 	priv->tc_debugfs = NULL;
 
 	cancel_delayed_work_sync(&priv->drops_work);
+	disable_delayed_work_sync(&priv->tc_ports_work);
 
 	/* Hold tc_flow_lock like the add/del/stats callbacks do: any
 	 * callback that slipped in before teardown must finish before the
@@ -1506,6 +1602,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->mask = rule->match.mask;
 	/* kzalloc() leaves this at 0, a valid counter id; -1 means "none". */
 	flow->rule.packet_cntr = -1;
+	INIT_LIST_HEAD(&flow->redirect);
 
 	err = rhashtable_insert_fast(&priv->tc_ht, &flow->node, tc_ht_params);
 	if (err) {
@@ -1534,6 +1631,8 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	} else {
 		flow->rule.mask.spn = priv->pie->spn_mask;
 	}
+	if (!list_empty(&flow->redirect))
+		otto_tc_redirect_set(priv, &flow->rule, otto_tc_redirect_forwards(priv, flow, 0));
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
 	 * counter is implied by the rule: otto_tc_flow_install() sets it. That range
@@ -1568,8 +1667,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 out_remove:
 	rhashtable_remove_fast(&priv->tc_ht, &flow->node, tc_ht_params);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
-	if (flow->rule.mir_sel)
-		otto_mirror_group_put(priv, flow->rule.mir_data);
+	otto_tc_flow_mirror_put(priv, flow);
 	if (flow->rule.meter_sel)
 		otto_tc_meter_put(priv, flow);
 	/* published in tc_ht above; a concurrent reader may still hold a ref */
@@ -1619,8 +1717,7 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 		if (flow->may_match_bcast)
 			priv->ports[flow->rule.key.spn].pie_bcast--;
 		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
-		if (flow->rule.mir_sel)
-			otto_mirror_group_put(priv, flow->rule.mir_data);
+		otto_tc_flow_mirror_put(priv, flow);
 		if (flow->rule.meter_sel)
 			otto_tc_meter_put(priv, flow);
 	}

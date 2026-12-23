@@ -13,6 +13,9 @@
 #define PIE_ACT_ROUTE_UC	6
 #define PIE_ACT_VID_ASSIGN	0
 
+/* Egress tag status action of RTL838x: both tags leave as they came in */
+#define RTL838X_PIE_TAGST_KEEP	(2 << 2 | 2)
+
 #define PIE_BLOCK_SIZE 128
 #define PIE_ROW(block, i)	((block) * PIE_BLOCK_SIZE + (i))
 #define PIE_BLOCK_TEMPLATES 3	/* templates a block selects at most */
@@ -66,6 +69,7 @@ struct otto_pie_cfg {
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
+	bool tagst_keep;		/* A rule can keep the tags of a frame it forwards */
 	bool l4_type_from_l4;		/* IP fragments after the first have no FRAME_TYPE_L4 */
 	/* What only this family needs, the end of otto_pie_init() */
 	int (*setup)(struct otto_dsa_priv *priv);
@@ -160,6 +164,7 @@ int otto_pie_rule_rows(const struct pie_rule *pr);
 bool otto_pie_rule_needs_pair(const struct pie_rule *pr);
 bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, int idx);
 int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
+int otto_pie_rule_update(struct otto_dsa_priv *priv, const struct pie_rule *pr);
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
 int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv);
