@@ -9,6 +9,10 @@ struct dsa_switch;
 struct otto_dsa_priv;
 struct tc_red_qopt_offload_params;
 
+#define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
+#define RTL838X_SCHED_P_EGR_RATE_CTRL(p)	(0xC008 + (((p) << 7)))
+#define RTL838X_SCHED_P_EGR_RATE_MAX		GENMASK(17, 0)
+
 struct otto_qos_cfg {
 	int pri_sel_port_pri;
 	int pri_sel_port_tbl_idx;

@@ -37,6 +37,7 @@ struct rtl83xx_flow {
 #define RTL838X_IGR_BWCTRL_LB_CTRL_P_LB_EN	  BIT(0)
 #define RTL838X_IGR_BWCTRL_PORT_RATE_CTRL(port)	(0xAC58 + ((port) * 4))
 #define RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX	  GENMASK(15, 0)
+#define RTL838X_SCHED_Q_EGR_RATE_CTRL(p, q)	(0xC00C + ((p) << 7) + ((q) << 2))
 
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 #define RTL930X_BANDWIDTH_CTRL_EGRESS(port)	(0x7660 + (port * 16))
@@ -987,6 +988,34 @@ static int otto_tc_930x_port_rate_police_del(struct dsa_switch *ds, int port,
 					 RTL930X_INGRESS_FC_CTRL_EN(port), 0);
 
 	return 0;
+}
+
+/* WFQ needs the leaky bucket of the port, so its shaper is switched off by the highest rate.
+ * Bit n of SCHED_LB_CTRL enables the leaky bucket of queue n.
+ */
+static int otto_tc_838x_egress_shaper_set(struct otto_dsa_priv *priv, int port, int queue,
+					  u64 rate_bytes_ps, u32 burst)
+{
+	u64 rate = div_u64(rate_bytes_ps, 2000);
+	int err;
+
+	if (rate_bytes_ps && !rate)
+		return -EINVAL;
+
+	rate = min_t(u64, rate, RTL838X_SCHED_P_EGR_RATE_MAX);
+
+	if (queue < 0)
+		return regmap_write(priv->map, RTL838X_SCHED_P_EGR_RATE_CTRL(port),
+				    rate ?: RTL838X_SCHED_P_EGR_RATE_MAX);
+
+	if (!rate)
+		return regmap_clear_bits(priv->map, RTL838X_SCHED_LB_CTRL(port), BIT(queue));
+
+	err = regmap_write(priv->map, RTL838X_SCHED_Q_EGR_RATE_CTRL(port, queue), rate);
+	if (err)
+		return err;
+
+	return regmap_set_bits(priv->map, RTL838X_SCHED_LB_CTRL(port), BIT(queue));
 }
 
 /* A queue below 0 is the shaper of the whole port and a rate of 0 switches the shaper off */
@@ -1977,7 +2006,9 @@ static int otto_tc_setup_qdisc_tbf(struct otto_dsa_priv *priv, int port,
 		else
 			tbf->rate_bytes_ps = rate->rate_bytes_ps;
 		max_size = qopt->replace_params.max_size;
-		tbf->burst = min(max_size, priv->tc->max_burst);
+		tbf->burst = min(max_size,
+				 queue >= 0 && priv->tc->queue_max_burst ?
+				 priv->tc->queue_max_burst : priv->tc->max_burst);
 		break;
 	case TC_TBF_DESTROY:
 		if (prev->handle == qopt->handle) {
@@ -2048,9 +2079,15 @@ int otto_tc_port_setup_tc(struct dsa_switch *ds, int port, enum tc_setup_type ty
 	}
 }
 
+/* The buckets, SCHED_LB_THR.WFQ_LB_SIZE of a port and APR_LB_SIZE of a queue, are the same
+ * for all ports. The driver leaves them at their reset values.
+ */
 const struct otto_tc_cfg otto_tc_838x_cfg = {
+	.max_burst = 1080,
+	.queue_max_burst = 32768,
 	.max_policer_rate = RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX,
 
+	.egress_shaper_set = otto_tc_838x_egress_shaper_set,
 	.port_policer_set = otto_tc_838x_port_policer_set,
 };
 

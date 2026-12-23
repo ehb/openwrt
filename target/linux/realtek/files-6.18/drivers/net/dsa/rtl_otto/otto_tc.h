@@ -16,6 +16,7 @@ struct otto_dsa_priv;
 
 struct otto_tc_cfg {
 	u32 max_burst;
+	u32 queue_max_burst;	/* of a queue shaper, 0 where it is max_burst */
 	u32 max_policer_burst;		/* of a port at ingress, 0: a rule cannot set it */
 	u32 max_policer_rate;		/* of a port at ingress, in units of 16 kbit/s */
 	int sflow_ctrl;
