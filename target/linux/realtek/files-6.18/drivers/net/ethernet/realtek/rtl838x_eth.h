@@ -233,6 +233,7 @@ struct rteth_dsa_tag {
 	u8			sflow;
 	u8			mirror_groups;
 	bool			crc_error;
+	bool			rma;
 	bool			unknown_da;
 };
 

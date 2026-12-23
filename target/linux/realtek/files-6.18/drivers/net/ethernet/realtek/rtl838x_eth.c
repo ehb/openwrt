@@ -6,6 +6,7 @@
 #include <linux/cacheflush.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
+#include <linux/if_vlan.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mfd/syscon.h>
@@ -193,6 +194,7 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->queue = (frag->cpu_tag[1] & 0xe0) >> 5;
 	t->port = frag->cpu_tag[1] & 0x1f;
 	t->crc_error = t->reason == 13;
+	t->rma = t->reason == 2; /* NIC_RX_REASON_RMA */
 	t->unknown_da = t->reason == 9; /* NIC_RX_REASON_UNKWN_UCST_MCST */
 	/* A bit for each mirror group that took the frame, only set in the copy it made */
 	t->mirror_groups = frag->cpu_tag[2] >> 12;
@@ -204,7 +206,7 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	 * because its source address moved from another port sets L2_PMV.
 	 */
 	row = frag->cpu_tag[2] & GENMASK(10, 0);
-	if (t->reason == 2 || /* NIC_RX_REASON_RMA */
+	if (t->rma ||
 	    t->reason == 6 || /* NIC_RX_REASON_SPECIAL_TRAP */
 	    (frag->cpu_tag[2] & BIT(11) &&
 	     (row < RTL838X_PIE_COPY_FIRST ||
@@ -1276,6 +1278,16 @@ static int rteth_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	return NETDEV_TX_OK;
 }
 
+static bool rteth_is_ptp(const struct sk_buff *skb)
+{
+	const struct vlan_ethhdr *hdr = (const struct vlan_ethhdr *)skb->data;
+
+	if (eth_type_vlan(hdr->h_vlan_proto))
+		return hdr->h_vlan_encapsulated_proto == htons(ETH_P_1588);
+
+	return hdr->h_vlan_proto == htons(ETH_P_1588);
+}
+
 static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_frag *frag,
 				       unsigned int len)
 {
@@ -1310,6 +1322,12 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 
 		return skb;
 	}
+
+	/* The switch traps PTP only on ports with timestamps, which are the end of a
+	 * PTP link. Do not let the bridge pass it on, with a delay nobody accounts for.
+	 */
+	if (unlikely(tag.rma) && rteth_is_ptp(skb))
+		tag.l2_offloaded = 1;
 
 	if (netdev_uses_dsa(dev) && tag.port < ctrl->cfg->cpu_port) {
 		md_dst = tag.l2_offloaded ? ctrl->dsa_meta[tag.port] : ctrl->dsa_meta_trapped[tag.port];
