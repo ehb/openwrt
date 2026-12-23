@@ -688,6 +688,9 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.port_mirror_add	= otto_mirror_port_add,
 	.port_mirror_del	= otto_mirror_port_del,
 
+	.port_policer_add	= otto_tc_port_policer_add,
+	.port_policer_del	= otto_tc_port_policer_del,
+
 	.port_lag_change	= otto_lag_port_change,
 	.port_lag_join		= otto_lag_port_join,
 	.port_lag_leave		= otto_lag_port_leave,

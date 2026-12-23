@@ -31,6 +31,8 @@ struct rtl83xx_flow {
 	bool may_match_bcast;
 };
 
+#define OTTO_TC_POLICER_RATE_UNIT		2000	/* bytes per second */
+
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 #define RTL930X_BANDWIDTH_CTRL_EGRESS(port)	(0x7660 + (port * 16))
 #define RTL930X_BANDWIDTH_CTRL_INGRESS(port)	(0x8068 + (port * 4))
@@ -578,6 +580,12 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 
 	if (priv->ports[ingress_port].sample_cookie) {
 		NL_SET_ERR_MSG_MOD(f->common.extack, "the port samples its frames");
+		err = -EBUSY;
+		goto out_unlock;
+	}
+
+	if (p->rate_police_ingress == OTTO_TC_POLICER_MATCHALL) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "the port polices all frames");
 		err = -EBUSY;
 		goto out_unlock;
 	}
@@ -1393,6 +1401,91 @@ static int otto_tc_storm_bcast_del(struct otto_dsa_priv *priv, int port,
 	return err;
 }
 
+/* RTL93xx set the limiter for a flower rule without a key already. Both get the same one */
+static int otto_tc_93xx_port_policer_set(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst)
+{
+	struct flow_action_entry act = {
+		.police.rate_bytes_ps = (u64)rate * OTTO_TC_POLICER_RATE_UNIT,
+		.police.burst = burst,
+	};
+
+	if (!rate)
+		return priv->tc->port_rate_police_del(priv->ds, port, NULL, true);
+
+	return priv->tc->port_rate_police_add(priv->ds, port, &act, true);
+}
+
+/* matchall with a police action. The limiter counts all frames of the port, and next to it the
+ * switch applies every other rule, where software stops at the first one that matches.
+ */
+int otto_tc_port_policer_add(struct dsa_switch *ds, int port,
+			     const struct flow_action_police *police,
+			     struct netlink_ext_ack *extack)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+	struct otto_dsa_port *p = &priv->ports[port];
+	u64 rate;
+	int err;
+
+	if (police->exceed.act_id != FLOW_ACTION_DROP ||
+	    (police->notexceed.act_id != FLOW_ACTION_ACCEPT &&
+	     police->notexceed.act_id != FLOW_ACTION_PIPE)) {
+		NL_SET_ERR_MSG_MOD(extack, "the limiter only drops what exceeds the rate");
+		return -EOPNOTSUPP;
+	}
+
+	if (police->rate_pkt_ps || police->peakrate_bytes_ps || police->avrate ||
+	    police->overhead) {
+		NL_SET_ERR_MSG_MOD(extack, "the limiter only knows a rate in bytes");
+		return -EOPNOTSUPP;
+	}
+
+	/* Software drops every frame longer than the mtu of the rule, the limiter none */
+	if (police->mtu < dsa_to_port(ds, port)->user->mtu + VLAN_ETH_HLEN) {
+		NL_SET_ERR_MSG_MOD(extack, "the limiter does not drop frames by their length");
+		return -EOPNOTSUPP;
+	}
+
+	rate = div_u64(police->rate_bytes_ps, OTTO_TC_POLICER_RATE_UNIT);
+	if (!rate || rate > priv->tc->max_policer_rate) {
+		NL_SET_ERR_MSG_MOD(extack, "the port has no limiter for this rate");
+		return -EOPNOTSUPP;
+	}
+
+	if (priv->tc->max_policer_burst && police->burst > priv->tc->max_policer_burst) {
+		NL_SET_ERR_MSG_MOD(extack, "the limiter cannot hold this burst");
+		return -EOPNOTSUPP;
+	}
+
+	guard(mutex)(&priv->tc_flow_lock);
+	guard(mutex)(&priv->reg_mutex);
+
+	if (p->rate_police_ingress || p->storm_bcast || p->pie_rules || p->ingress_mirrors ||
+	    p->sample_cookie) {
+		NL_SET_ERR_MSG_MOD(extack, "the port has another ingress rule");
+		return -EBUSY;
+	}
+
+	err = priv->tc->port_policer_set(priv, port, rate, police->burst);
+	if (err)
+		priv->tc->port_policer_set(priv, port, 0, 0);
+	else
+		p->rate_police_ingress = OTTO_TC_POLICER_MATCHALL;
+
+	return err;
+}
+
+void otto_tc_port_policer_del(struct dsa_switch *ds, int port)
+{
+	struct otto_dsa_priv *priv = ds->priv;
+
+	guard(mutex)(&priv->tc_flow_lock);
+	guard(mutex)(&priv->reg_mutex);
+
+	priv->tc->port_policer_set(priv, port, 0, 0);
+	priv->ports[port].rate_police_ingress = 0;
+}
+
 int otto_tc_cls_flower_add(struct dsa_switch *ds, int port,
 			   struct flow_cls_offload *cls, bool ingress)
 {
@@ -1937,18 +2030,24 @@ const struct otto_tc_cfg otto_tc_839x_cfg = {};
 
 const struct otto_tc_cfg otto_tc_930x_cfg = {
 	.max_burst = U16_MAX - RTL930X_MAX_FRAME,
+	.max_policer_burst = RTL930X_BANDWIDTH_CTRL_INGRESS_BURST_MAX,
+	.max_policer_rate = RTL93XX_BANDWIDTH_CTRL_RATE_MAX,
 	.sflow_ctrl = RTL930X_SFLOW_CTRL,
 
 	.egress_shaper_set = otto_tc_930x_egress_shaper_set,
+	.port_policer_set = otto_tc_93xx_port_policer_set,
 	.port_rate_police_add = otto_tc_930x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_930x_port_rate_police_del,
 };
 
 const struct otto_tc_cfg otto_tc_931x_cfg = {
 	.max_burst = U16_MAX,
+	.max_policer_burst = RTL931X_BANDWIDTH_CTRL_MAX_BURST,
+	.max_policer_rate = RTL93XX_BANDWIDTH_CTRL_RATE_MAX,
 	.sflow_ctrl = RTL931X_SFLOW_CTRL,
 
 	.egress_shaper_set = otto_tc_931x_egress_shaper_set,
+	.port_policer_set = otto_tc_93xx_port_policer_set,
 	.port_rate_police_add = otto_tc_931x_port_rate_police_add,
 	.port_rate_police_del = otto_tc_931x_port_rate_police_del,
 };
