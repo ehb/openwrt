@@ -1259,6 +1259,7 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
 	.spm_tells_lag_members = true,
+	.tagst_keep = true,
 	.copy_first = RTL838X_PIE_COPY_FIRST,
 	.copy_rules = OTTO_PIE_COPY_RULES,
 	.gate_rules = PIE_BLOCK_SIZE,

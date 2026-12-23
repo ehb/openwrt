@@ -44,6 +44,7 @@ extern const struct otto_tc_cfg otto_tc_931x_cfg;
 
 int otto_tc_init(struct otto_dsa_priv *priv);
 void otto_tc_cleanup(struct otto_dsa_priv *priv);
+void otto_tc_redirects_update(struct otto_dsa_priv *priv, u64 leaving);
 
 int otto_tc_port_policer_add(struct dsa_switch *ds, int port,
 			     const struct flow_action_police *police,

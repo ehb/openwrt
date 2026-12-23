@@ -476,6 +476,7 @@ struct otto_dsa_priv {
 	struct rhashtable tc_ht;
 	bool tc_initialized;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
+	struct list_head tc_redirects;	/* under tc_flow_lock, see otto_tc_redirects_update() */
 	struct list_head tc_flows;	/* flower rules with a PIE entry, under tc_flow_lock */
 	struct otto_meter meters[OTTO_METERS];
 	struct otto_meter_burst meter_burst[OTTO_METER_UNITS][OTTO_METER_BURSTS];

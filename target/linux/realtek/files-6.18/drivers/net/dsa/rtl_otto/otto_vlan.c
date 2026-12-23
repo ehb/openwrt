@@ -1179,6 +1179,7 @@ int otto_vlan_port_filtering(struct dsa_switch *ds, int port,
 	otto_l3_bridge_changed(priv);
 	otto_l3_isolation_changed(priv);
 	otto_fdb_vlan_macs_changed(priv);
+	otto_tc_redirects_update(priv, 0);
 
 	return 0;
 }

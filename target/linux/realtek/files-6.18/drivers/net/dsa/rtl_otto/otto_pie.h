@@ -11,6 +11,9 @@
 #define PIE_ACT_ROUTE_UC	6
 #define PIE_ACT_VID_ASSIGN	0
 
+/* Egress tag status action of RTL838x: both tags leave as they came in */
+#define RTL838X_PIE_TAGST_KEEP	(2 << 2 | 2)
+
 #define PIE_BLOCK_SIZE 128
 #define MAX_PIE_ENTRIES (18 * PIE_BLOCK_SIZE)
 #define MAX_COUNTERS 2048
@@ -33,6 +36,7 @@ struct otto_pie_cfg {
 	bool rule_id_is_log_counter;	/* PIE rule ID doubles as the LOG counter ID */
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
+	bool tagst_keep;		/* A rule can keep the tags of a frame it forwards */
 	int (*init)(struct otto_dsa_priv *priv);
 	/* The template of a block that covers a rule, and writing a rule to an entry */
 	int (*rule_template)(struct otto_dsa_priv *priv, struct pie_rule *pr, int block);
