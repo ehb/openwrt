@@ -1,0 +1,66 @@
+From: ehb beh <github@couchlock.de>
+Date: Wed, 23 Dec 2026 05:45:00 +0100
+Subject: [PATCH] net: dsa: look for PTP frames only with receive timestamps on
+
+With a driver that has a port_rxtstamp(), DSA runs ptp_classify_raw() for
+every frame the CPU receives, also when nobody has turned on timestamps.
+That is a BPF program. It is loaded in an initcall, before a sysctl can
+turn on the JIT, so where the JIT is off by default, as on MIPS, it stays
+in the interpreter for good. A router pays for this with each packet.
+
+Remember whether a port has receive timestamps on, and skip the classifier
+if not. skb_defer_rx_timestamp() likewise leaves early if there is no PHY
+that takes timestamps.
+
+felix, hellcreek, mv88e6xxx and sja1105 return without a timestamp in that
+case. ksz and sja1110 filled one in even with the filter off. That one is
+gone, nobody asked for it.
+
+Assisted-by: claude-code:claude-opus-5-6
+---
+--- a/include/net/dsa.h
++++ b/include/net/dsa.h
+@@ -297,6 +297,9 @@ struct dsa_port {
+ 	/* Valid only on user ports */
+ 	u8			cpu_port_in_lag:1;
+ 
++	/* Receive timestamps are on, valid only on user ports */
++	u8			rx_tstamp:1;
++
+ 	u8			setup:1;
+ 
+ 	struct device_node	*dn;
+--- a/net/dsa/tag.c
++++ b/net/dsa/tag.c
+@@ -33,7 +33,8 @@ static bool dsa_skb_defer_rx_timestamp(s
+ 	struct dsa_switch *ds = p->dp->ds;
+ 	unsigned int type;
+ 
+-	if (!ds->ops->port_rxtstamp)
++	/* The classifier is a BPF program, too slow to run it for nothing */
++	if (!p->dp->rx_tstamp || !ds->ops->port_rxtstamp)
+ 		return false;
+ 
+ 	if (skb_headroom(skb) < ETH_HLEN)
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -2603,11 +2603,18 @@ static int dsa_user_hwtstamp_set(struct
+ {
+ 	struct dsa_port *dp = dsa_user_to_port(dev);
+ 	struct dsa_switch *ds = dp->ds;
++	int err;
+ 
+ 	if (!ds->ops->port_hwtstamp_set)
+ 		return -EOPNOTSUPP;
+ 
+-	return ds->ops->port_hwtstamp_set(ds, dp->index, cfg, extack);
++	err = ds->ops->port_hwtstamp_set(ds, dp->index, cfg, extack);
++	if (err)
++		return err;
++
++	dp->rx_tstamp = cfg->rx_filter != HWTSTAMP_FILTER_NONE;
++
++	return 0;
+ }
+ 
+ static const struct net_device_ops dsa_user_netdev_ops = {

@@ -42,7 +42,6 @@ static inline void otto_ptp_get_ts_info(struct otto_dsa_priv *priv, int port,
 {
 }
 
-/* DSA classifies every received frame if there is a port_rxtstamp() */
 #define otto_ptp_port_hwtstamp_get NULL
 #define otto_ptp_port_hwtstamp_set NULL
 #define otto_ptp_port_rxtstamp NULL
