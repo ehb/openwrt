@@ -2,12 +2,16 @@
 
 #include <linux/bits.h>
 #include <linux/delay.h>
+#include <linux/if_ether.h>
+#include <linux/net_tstamp.h>
+#include <linux/ptp_classify.h>
 #include <linux/ptp_clock_kernel.h>
 #include <linux/regmap.h>
 #include <linux/timecounter.h>
 
 #include "otto_dsa.h"
 #include "otto_ptp.h"
+#include "otto_rma.h"
 
 /* The clock counts seconds and units of 8 ns. A command reads or sets it. */
 #define RTL838X_PTP_CMD				(0xE3E4)
@@ -16,7 +20,19 @@
 #define   RTL838X_PTP_CMD_OP_READ		0
 #define RTL838X_PTP_TIMER_CTRL			(0xE3F0)
 #define   RTL838X_PTP_TIMER_EN			BIT(1)
+#define RTL838X_PTP_ITAG_TPID			(0xE3F8)
 #define RTL838X_PTP_TIME			(0xE408)
+
+/* A port notes one event of each kind, with its sequence number and time, and ignores
+ * further ones until its bit in EVENTS is cleared by writing 1. TIME shows the time of
+ * the event whose sequence number was read last.
+ */
+#define RTL838X_PTP_PORT(block)			(0xE420 + (block) * 0x40)
+#define   RTL838X_PTP_PORT_SEQ(event)		((event) * 4)
+#define   RTL838X_PTP_PORT_TIME			(0x20)
+#define   RTL838X_PTP_PORT_CTRL			(0x30)
+#define     RTL838X_PTP_PORT_EN			BIT(8)
+#define     RTL838X_PTP_PORT_EVENTS		GENMASK(7, 0)
 
 #define OTTO_PTP_UNITS_PER_SEC			(NSEC_PER_SEC / 8)
 
@@ -25,13 +41,28 @@
 #define OTTO_PTP_MULT				(8U << OTTO_PTP_SHIFT)
 #define OTTO_PTP_REFRESH			(20 * HZ)
 
+#define OTTO_PTP_MAX_PORTS			10
+
+/* Events are the PTP message types 0 to 3, first sent, then received */
+#define OTTO_PTP_RX				4
+#define OTTO_PTP_EVENTS				8
+
+struct otto_ptp_port {
+	struct kernel_hwtstamp_config config;
+	u32 base;
+	u64 units[OTTO_PTP_EVENTS];
+	u16 seq[OTTO_PTP_EVENTS];
+	u8 valid;	/* events with a timestamp nobody has taken yet */
+};
+
 struct otto_ptp {
 	struct otto_dsa_priv *priv;
 	struct ptp_clock_info info;
 	struct ptp_clock *clock;
-	spinlock_t lock;	/* clock command and timecounter */
+	spinlock_t lock;	/* clock command, timecounter, events of the ports */
 	struct cyclecounter cc;
 	struct timecounter tc;
+	struct otto_ptp_port ports[OTTO_PTP_MAX_PORTS];
 };
 
 /* Four registers of 16 bits each: units low and high, seconds low and high */
@@ -151,6 +182,182 @@ static long otto_ptp_aux_work(struct ptp_clock_info *info)
 	return OTTO_PTP_REFRESH;
 }
 
+static struct otto_ptp_port *otto_ptp_port(struct otto_dsa_priv *priv, int port)
+{
+	u64 ports = priv->r->ptp_ports;
+
+	if (!priv->ptp || !(ports & BIT_ULL(port)))
+		return NULL;
+
+	return &priv->ptp->ports[hweight64(ports & (BIT_ULL(port) - 1))];
+}
+
+/* Fetch what the port has noted, and let it note more */
+static void otto_ptp_port_collect(struct otto_ptp *ptp, struct otto_ptp_port *pp)
+{
+	struct regmap *map = ptp->priv->map;
+	u32 ctrl = 0, seen, seq;
+	unsigned long todo;
+	int event;
+
+	lockdep_assert_held(&ptp->lock);
+
+	regmap_read(map, pp->base + RTL838X_PTP_PORT_CTRL, &ctrl);
+	todo = ctrl & RTL838X_PTP_PORT_EVENTS;
+
+	for_each_set_bit(event, &todo, OTTO_PTP_EVENTS) {
+		u32 reg[4] = {};
+
+		/* Another event may come in and change what TIME shows. Then read it again. */
+		do {
+			seen = ctrl;
+			seq = 0;
+			regmap_read(map, pp->base + RTL838X_PTP_PORT_SEQ(event), &seq);
+			regmap_bulk_read(map, pp->base + RTL838X_PTP_PORT_TIME, reg,
+					 ARRAY_SIZE(reg));
+			regmap_read(map, pp->base + RTL838X_PTP_PORT_CTRL, &ctrl);
+		} while (ctrl != seen);
+
+		pp->units[event] = otto_ptp_units(reg);
+		pp->seq[event] = seq;
+	}
+
+	/* Clear only these, more may have come in meanwhile */
+	ctrl = (ctrl & ~RTL838X_PTP_PORT_EVENTS) | todo;
+	if (todo)
+		regmap_write(map, pp->base + RTL838X_PTP_PORT_CTRL, ctrl);
+	pp->valid |= todo;
+}
+
+static bool otto_ptp_port_take(struct otto_ptp *ptp, struct otto_ptp_port *pp, int event,
+			       u16 seq, struct skb_shared_hwtstamps *hwtstamps)
+{
+	otto_ptp_port_collect(ptp, pp);
+	if (!(pp->valid & BIT(event)) || pp->seq[event] != seq)
+		return false;
+
+	pp->valid &= ~BIT(event);
+	memset(hwtstamps, 0, sizeof(*hwtstamps));
+	hwtstamps->hwtstamp = ns_to_ktime(timecounter_cyc2time(&ptp->tc, pp->units[event]));
+
+	return true;
+}
+
+/* Return the type of an event message over Ethernet, tagged or not, -1 for others */
+static int otto_ptp_msgtype(struct sk_buff *skb, unsigned int type, u16 *seq)
+{
+	struct ptp_header *hdr;
+	u8 msgtype;
+
+	if ((type & ~PTP_CLASS_VLAN) != PTP_CLASS_V2_L2)
+		return -1;
+
+	hdr = ptp_parse_header(skb, type);
+	if (!hdr)
+		return -1;
+
+	msgtype = ptp_get_msgtype(hdr, type);
+	if (msgtype > PTP_MSGTYPE_PDELAY_RESP)
+		return -1;
+
+	*seq = be16_to_cpu(hdr->sequence_id);
+
+	return msgtype;
+}
+
+/* The timestamp is there before the frame, so there is nothing to wait for */
+bool otto_ptp_port_rxtstamp(struct dsa_switch *ds, int port, struct sk_buff *skb,
+			    unsigned int type)
+{
+	struct otto_ptp_port *pp = otto_ptp_port(ds->priv, port);
+	struct otto_dsa_priv *priv = ds->priv;
+	int msgtype;
+	u16 seq;
+
+	if (!pp || pp->config.rx_filter == HWTSTAMP_FILTER_NONE)
+		return false;
+
+	msgtype = otto_ptp_msgtype(skb, type, &seq);
+	if (msgtype < 0)
+		return false;
+
+	spin_lock_bh(&priv->ptp->lock);
+	otto_ptp_port_take(priv->ptp, pp, OTTO_PTP_RX + msgtype, seq, skb_hwtstamps(skb));
+	spin_unlock_bh(&priv->ptp->lock);
+
+	return false;
+}
+
+static void otto_ptp_port_configure(struct otto_dsa_priv *priv, int port,
+				    const struct kernel_hwtstamp_config *config)
+{
+	struct otto_ptp_port *pp = otto_ptp_port(priv, port);
+	bool rx = config->rx_filter != HWTSTAMP_FILTER_NONE;
+
+	spin_lock_bh(&priv->ptp->lock);
+	pp->config = *config;
+	pp->valid = 0;
+	regmap_write(priv->map, pp->base + RTL838X_PTP_PORT_CTRL,
+		     RTL838X_PTP_PORT_EVENTS | (rx ? RTL838X_PTP_PORT_EN : 0));
+	spin_unlock_bh(&priv->ptp->lock);
+
+	/* The switch must not forward them: PTP ends at this port */
+	priv->rma->set_action(priv, port, OTTO_RMA_PTP,
+			      rx ? OTTO_RMA_TRAP2CPU : OTTO_RMA_FORWARD);
+}
+
+int otto_ptp_port_hwtstamp_get(struct dsa_switch *ds, int port,
+			       struct kernel_hwtstamp_config *config)
+{
+	struct otto_ptp_port *pp = otto_ptp_port(ds->priv, port);
+
+	if (!pp)
+		return -EOPNOTSUPP;
+
+	*config = pp->config;
+
+	return 0;
+}
+
+int otto_ptp_port_hwtstamp_set(struct dsa_switch *ds, int port,
+			       struct kernel_hwtstamp_config *config,
+			       struct netlink_ext_ack *extack)
+{
+	if (!otto_ptp_port(ds->priv, port))
+		return -EOPNOTSUPP;
+
+	if (config->tx_type != HWTSTAMP_TX_OFF)
+		return -ERANGE;
+
+	switch (config->rx_filter) {
+	case HWTSTAMP_FILTER_NONE:
+		break;
+	case HWTSTAMP_FILTER_PTP_V2_L2_EVENT:
+	case HWTSTAMP_FILTER_PTP_V2_L2_SYNC:
+	case HWTSTAMP_FILTER_PTP_V2_L2_DELAY_REQ:
+		config->rx_filter = HWTSTAMP_FILTER_PTP_V2_L2_EVENT;
+		break;
+	default:
+		return -ERANGE;
+	}
+
+	otto_ptp_port_configure(ds->priv, port, config);
+
+	return 0;
+}
+
+void otto_ptp_get_ts_info(struct otto_dsa_priv *priv, int port,
+			  struct kernel_ethtool_ts_info *info)
+{
+	if (!otto_ptp_port(priv, port))
+		return;
+
+	info->so_timestamping |= SOF_TIMESTAMPING_RX_HARDWARE | SOF_TIMESTAMPING_RAW_HARDWARE;
+	info->phc_index = ptp_clock_index(priv->ptp->clock);
+	info->tx_types = BIT(HWTSTAMP_TX_OFF);
+	info->rx_filters = BIT(HWTSTAMP_FILTER_NONE) | BIT(HWTSTAMP_FILTER_PTP_V2_L2_EVENT);
+}
+
 static const struct ptp_clock_info otto_ptp_info = {
 	.owner		= THIS_MODULE,
 	.name		= "rtl838x-ptp",
@@ -197,6 +404,8 @@ int otto_ptp_init(struct otto_dsa_priv *priv)
 	ptp->cc.mult = OTTO_PTP_MULT;
 	ptp->cc.shift = OTTO_PTP_SHIFT;
 	spin_lock_init(&ptp->lock);
+	for (int i = 0; i < ARRAY_SIZE(ptp->ports); i++)
+		ptp->ports[i].base = RTL838X_PTP_PORT(i);
 
 	regmap_set_bits(priv->map, RTL838X_PTP_TIMER_CTRL, RTL838X_PTP_TIMER_EN);
 	if (!otto_ptp_ticks(ptp)) {
@@ -208,6 +417,11 @@ int otto_ptp_init(struct otto_dsa_priv *priv)
 	spin_lock_bh(&ptp->lock);
 	timecounter_init(&ptp->tc, &ptp->cc, ktime_get_real_ns());
 	spin_unlock_bh(&ptp->lock);
+
+	/* Not the outer TPID: the kernel does not take S-tagged frames for PTP, so
+	 * nobody would fetch what the port notes about them.
+	 */
+	regmap_write(priv->map, RTL838X_PTP_ITAG_TPID, ETH_P_8021Q);
 
 	ptp->clock = ptp_clock_register(&ptp->info, priv->dev);
 	if (IS_ERR(ptp->clock)) {
@@ -228,10 +442,15 @@ stop:
 
 void otto_ptp_exit(struct otto_dsa_priv *priv)
 {
+	const struct kernel_hwtstamp_config off = {};
 	struct otto_ptp *ptp = priv->ptp;
 
 	if (!ptp)
 		return;
+
+	for (int port = 0; port < priv->r->cpu_port; port++)
+		if (otto_ptp_port(priv, port))
+			otto_ptp_port_configure(priv, port, &off);
 
 	ptp_clock_unregister(ptp->clock);
 	regmap_clear_bits(priv->map, RTL838X_PTP_TIMER_CTRL, RTL838X_PTP_TIMER_EN);

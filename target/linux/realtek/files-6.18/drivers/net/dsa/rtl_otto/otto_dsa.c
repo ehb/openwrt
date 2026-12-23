@@ -108,7 +108,12 @@ static enum dsa_tag_protocol otto_dsa_get_tag_protocol(struct dsa_switch *ds,
 static int otto_dsa_get_ts_info(struct dsa_switch *ds, int port,
 				struct kernel_ethtool_ts_info *info)
 {
-	return ethtool_op_get_ts_info(dsa_to_port(ds, port)->user, info);
+	int err = ethtool_op_get_ts_info(dsa_to_port(ds, port)->user, info);
+
+	if (!err)
+		otto_ptp_get_ts_info(ds->priv, port, info);
+
+	return err;
 }
 
 /* Can be called in atomic context */
@@ -855,6 +860,10 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.devlink_sb_occ_max_clear	= otto_sb_occ_max_clear,
 	.devlink_sb_occ_port_pool_get	= otto_sb_occ_port_pool_get,
 	.devlink_sb_occ_tc_port_bind_get = otto_sb_occ_tc_port_bind_get,
+
+	.port_hwtstamp_get	= otto_ptp_port_hwtstamp_get,
+	.port_hwtstamp_set	= otto_ptp_port_hwtstamp_set,
+	.port_rxtstamp		= otto_ptp_port_rxtstamp,
 };
 
 static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
