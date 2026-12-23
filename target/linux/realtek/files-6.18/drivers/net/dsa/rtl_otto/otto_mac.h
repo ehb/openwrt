@@ -63,6 +63,7 @@ int otto_mac_port_max_mtu(struct dsa_switch *ds, int port);
 int otto_mac_port_change_mtu(struct dsa_switch *ds, int port, int new_mtu);
 bool otto_mac_support_eee(struct dsa_switch *ds, int port);
 int otto_mac_set_eee(struct dsa_switch *ds, int port, struct ethtool_keee *e);
+void otto_mac_ptp_update(struct otto_dsa_priv *priv);
 
 extern const struct otto_mac_cfg otto_mac_838x_cfg;
 extern const struct otto_mac_cfg otto_mac_839x_cfg;

@@ -1417,6 +1417,7 @@ static const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.imr_glb = RTL838X_IMR_GLB,
 	.port_ignore = 0x1f,
 	.ptp_ports = GENMASK_ULL(15, 8) | BIT_ULL(24) | BIT_ULL(26),
+	.ptp_duplex_swapped = BIT_ULL(10) | BIT_ULL(11),
 
 	.iso = &otto_iso_838x_cfg,
 	.l2 = &otto_l2_838x_cfg,

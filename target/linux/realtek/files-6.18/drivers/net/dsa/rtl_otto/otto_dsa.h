@@ -372,6 +372,7 @@ struct otto_dsa_cfg {
 	u8 cpu_port;
 	u8 port_ignore;
 	u64 ptp_ports;	/* have a PTP register block, in this order */
+	u64 ptp_duplex_swapped;	/* for PTP these two look at the duplex mode of each other */
 
 	const struct otto_iso_cfg *iso;
 	const struct otto_l2_cfg *l2;
@@ -430,6 +431,7 @@ struct otto_dsa_priv {
 	u64 irq_mask;
 	struct dentry *stats_dbgfs_dir;
 	struct otto_ptp *ptp;	/* NULL without a PTP clock */
+	u64 ptp_used;	/* ports with timestamps on, protected by reg_mutex */
 
 	/** @lags_port_members: Port (bit) is part of a specific LAG */
 	u64 lags_port_members[MAX_LAGS];

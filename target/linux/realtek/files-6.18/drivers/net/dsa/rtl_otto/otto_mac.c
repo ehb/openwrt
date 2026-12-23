@@ -538,6 +538,32 @@ static void otto_mac_93xx_phylink_config(struct phylink_config *config,
 	}
 }
 
+/* A port notes PTP messages only in full duplex, but some look at the duplex mode of another
+ * port, and without a link that one is in half duplex. Force its MAC while timestamps are on:
+ * the link stays down, but the MAC takes the duplex mode from its register.
+ */
+void otto_mac_ptp_update(struct otto_dsa_priv *priv)
+{
+	const struct otto_mac_force_mode_cfg *cfg = &priv->mac->force_mode;
+	u64 ports = priv->r->ptp_duplex_swapped;
+	u32 mcr;
+
+	lockdep_assert_held(&priv->reg_mutex);
+
+	for (int port = 0; port < priv->r->cpu_port; port++) {
+		int reg = priv->mac->force_mode_ctrl(port);
+
+		if (!(ports & BIT_ULL(port)) || regmap_read(priv->map, reg, &mcr) ||
+		    mcr & cfg->link_up_mask)
+			continue;
+
+		if (ports & priv->ptp_used)
+			regmap_set_bits(priv->map, reg, cfg->force_en_mask | cfg->duplex_mask);
+		else
+			regmap_clear_bits(priv->map, reg, cfg->force_en_mask);
+	}
+}
+
 static void otto_mac_83xx_phylink_link_down(struct phylink_config *config,
 					    unsigned int mode,
 					    phy_interface_t interface)
@@ -549,6 +575,10 @@ static void otto_mac_83xx_phylink_link_down(struct phylink_config *config,
 
 	cfg = &priv->mac->force_mode;
 
+	otto_led_sw_link(priv, port, false);
+
+	guard(mutex)(&priv->reg_mutex);
+
 	/* Stop TX/RX to port */
 	regmap_update_bits(priv->map, priv->mac->port_ctrl(port), 0x3, 0);
 
@@ -556,7 +586,7 @@ static void otto_mac_83xx_phylink_link_down(struct phylink_config *config,
 	regmap_update_bits(priv->map, priv->mac->force_mode_ctrl(port),
 			   cfg->force_en_mask | cfg->fc_force_en_mask | cfg->link_up_mask, 0);
 
-	otto_led_sw_link(priv, port, false);
+	otto_mac_ptp_update(priv);
 }
 
 static void otto_mac_93xx_phylink_link_down(struct phylink_config *config,
@@ -628,6 +658,8 @@ static void otto_mac_83xx_phylink_link_up(struct phylink_config *config,
 	regmap_read(priv->map, priv->mac->force_mode_ctrl(port), &mcr);
 	mcr &= ~(cfg->rx_pause_mask | cfg->tx_pause_mask |
 		 cfg->duplex_mask | cfg->speed_mask);
+	if (priv->r->ptp_duplex_swapped & BIT_ULL(port))
+		mcr &= ~cfg->force_en_mask;	/* see otto_mac_ptp_update() */
 	mcr |= cfg->fc_force_en_mask | cfg->link_up_mask;
 	mcr |= field_prep(cfg->speed_mask, spdsel);
 

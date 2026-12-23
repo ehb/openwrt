@@ -400,6 +400,13 @@ static void otto_ptp_port_configure(struct otto_dsa_priv *priv, int port,
 	/* The switch must not forward them: PTP ends at this port */
 	priv->rma->set_action(priv, port, OTTO_RMA_PTP,
 			      rx ? OTTO_RMA_TRAP2CPU : OTTO_RMA_FORWARD);
+
+	guard(mutex)(&priv->reg_mutex);
+	if (rx || tx)
+		priv->ptp_used |= BIT_ULL(port);
+	else
+		priv->ptp_used &= ~BIT_ULL(port);
+	otto_mac_ptp_update(priv);
 }
 
 int otto_ptp_port_hwtstamp_get(struct dsa_switch *ds, int port,
