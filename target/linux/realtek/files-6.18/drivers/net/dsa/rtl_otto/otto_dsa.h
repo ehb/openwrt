@@ -482,7 +482,9 @@ struct otto_dsa_priv {
 	/** @red_ports: Port (bit) has RED offloaded */
 	u64 red_ports;
 
-	/** @red_cfg: RED setting of each queue, shared by all ports in @red_ports */
+	/** @red_cfg: RED setting of each queue, shared by all ports in @red_ports,
+	 *            on RTL838x of each set of thresholds
+	 */
 	struct otto_dsa_red_cfg red_cfg[MAX_PRIOS];
 
 	/** @drops_ports: Port (bit) has the drop counters of its queues polled */

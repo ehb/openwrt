@@ -64,6 +64,13 @@
 #define   RTL838X_SCHED_Q_STRICT		BIT(7)
 #define   RTL838X_SCHED_Q_WEIGHT		GENMASK(6, 0)
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
+#define   RTL838X_FC_P_EGR_DROP_ALWAYS		BIT(11)
+#define   RTL838X_FC_P_EGR_DROP_RXCNGST_IGNORE	BIT(10)
+#define   RTL838X_FC_P_EGR_DROP_Q_EN		GENMASK(7, 0)
+/* Without them the thresholds of the queues only apply while the switch is congested */
+#define   RTL838X_FC_P_EGR_DROP_RED		(RTL838X_FC_P_EGR_DROP_ALWAYS | \
+						 RTL838X_FC_P_EGR_DROP_RXCNGST_IGNORE | \
+						 RTL838X_FC_P_EGR_DROP_Q_EN)
 #define RTL838X_FC_P_EGR_THR(p)			(0xB7F0 + (((p) >> 4) << 2))
 #define   RTL838X_FC_P_EGR_THR_SET(p, set)	((set) << (((p) & 0xf) << 1))
 /* Two queues in each word, the first word has queues 7 and 6 */
@@ -72,6 +79,15 @@
 #define   RTL838X_FC_Q_EGR_DROP_THR_EVEN	GENMASK(10, 0)
 /* Set 0 is for the user ports, set 1 for the CPU port */
 #define RTL838X_FC_SET_MIRROR			2
+/* Four sets of thresholds for ports and four for queues, two words each */
+#define RTL838X_DROP_ALGO_GLB_CTRL		(0xB8C4)
+#define   RTL838X_DROP_ALGO_SRED		BIT(0)
+#define RTL838X_SRED_P_THR(set)			(0xB8C8 + ((set) << 3))
+#define RTL838X_SRED_Q_THR(set)			(0xB8E8 + ((set) << 3))
+#define   RTL838X_SRED_THR_MAX			GENMASK(26, 16)
+#define   RTL838X_SRED_THR_MIN			GENMASK(10, 0)
+#define RTL838X_SRED_PQ_THR_CTRL(p)		(0xB908 + ((p) << 2))
+#define   RTL838X_SRED_PQ_THR_CTRL_Q(q, set)	((set) << ((q) << 1))
 
 #define RTL930X_PRI_SEL_TBL_CTRL(group)		(0x9B28 + ((group) * 4))
 #define RTL931X_PRI_SEL_TBL_CTRL(group)		(0x9074 + ((group) * 8))
@@ -141,11 +157,26 @@
 
 #define DSCP_MAP_MAX 64
 
+/* The upper and the lower global threshold of RTL838x for congestion, and the drop threshold
+ * of a queue after reset, all in pages
+ */
+#define RTL838X_FC_GLB_HI_THR			984
+#define RTL838X_FC_GLB_LO_THR			816
+#define RTL838X_FC_Q_EGR_DROP_THR_RESET		36
+
 /* RTL838x and RTL93xx count the packet buffer in pages of this size. A queue between the two
  * thresholds loses rate / 1023 of its frames, no matter how full it is.
  */
 #define OTTO_RED_PAGE_SIZE			256
 #define OTTO_RED_RATE_SCALE			1023
+
+/* Which queues use the sets of SRED thresholds: those without RED, then those with */
+enum rtl838x_sred {
+	RTL838X_SRED_USER,
+	RTL838X_SRED_CPU,
+	RTL838X_SRED_RED,
+	RTL838X_SRED_SETS = 4,
+};
 
 enum scheduler_type {
 	WEIGHTED_FAIR_QUEUE = 0,
@@ -510,6 +541,13 @@ static void otto_qos_838x_set_queue_thresholds(struct otto_dsa_priv *priv, int s
 				   FIELD_PREP(RTL838X_FC_Q_EGR_DROP_THR_EVEN, thr));
 }
 
+static void otto_qos_838x_sred_set(struct otto_dsa_priv *priv, u32 reg, u32 min, u32 max, u32 rate)
+{
+	regmap_write(priv->map, reg, rate);
+	regmap_write(priv->map, reg + 4, FIELD_PREP(RTL838X_SRED_THR_MAX, max) |
+					 FIELD_PREP(RTL838X_SRED_THR_MIN, min));
+}
+
 /* Under congestion every queue loses what exceeds its threshold. The default of 36
  * pages suits 28 ports with one busy queue each: 28 * 36 is about the upper global
  * threshold of 984. With fewer ports each queue can have more, up to 123 pages: then
@@ -522,8 +560,10 @@ static void otto_qos_838x_set_queue_thresholds(struct otto_dsa_priv *priv, int s
  */
 static void otto_qos_838x_set_fc_thresholds(struct otto_dsa_priv *priv)
 {
-	u32 thr = max(984 / max(otto_dsa_num_user_ports(priv), 8), 36);
+	u32 thr = max(RTL838X_FC_GLB_HI_THR / max(otto_dsa_num_user_ports(priv), 8),
+		      RTL838X_FC_Q_EGR_DROP_THR_RESET);
 	int cpu_port = priv->r->cpu_port;
+	u32 sel = 0;
 
 	otto_qos_838x_set_queue_thresholds(priv, 0, thr);
 	otto_qos_838x_set_queue_thresholds(priv, RTL838X_FC_SET_MIRROR, 200);
@@ -532,6 +572,19 @@ static void otto_qos_838x_set_fc_thresholds(struct otto_dsa_priv *priv)
 	regmap_update_bits(priv->map, RTL838X_FC_P_EGR_THR(cpu_port),
 			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 3),
 			   RTL838X_FC_P_EGR_THR_SET(cpu_port, 1));
+
+	/* The same thresholds for SRED, which all ports change to with the first RED, and
+	 * none for a port as a whole. No set is left for mirror targets, as long as there is
+	 * RED they have the threshold of the other ports.
+	 */
+	otto_qos_838x_sred_set(priv, RTL838X_SRED_P_THR(0), FIELD_MAX(RTL838X_SRED_THR_MIN),
+			       FIELD_MAX(RTL838X_SRED_THR_MIN), 0);
+	otto_qos_838x_sred_set(priv, RTL838X_SRED_Q_THR(RTL838X_SRED_USER), thr, thr, 0);
+	otto_qos_838x_sred_set(priv, RTL838X_SRED_Q_THR(RTL838X_SRED_CPU),
+			       RTL838X_FC_Q_EGR_DROP_THR_RESET, RTL838X_FC_Q_EGR_DROP_THR_RESET, 0);
+	for (int q = 0; q < MAX_PRIOS; q++)
+		sel |= RTL838X_SRED_PQ_THR_CTRL_Q(q, RTL838X_SRED_CPU);
+	regmap_write(priv->map, RTL838X_SRED_PQ_THR_CTRL(cpu_port), sel);
 }
 
 void otto_qos_838x_set_mirror_target(struct otto_dsa_priv *priv, int port, bool target)
@@ -547,6 +600,21 @@ int otto_qos_838x_queue_threshold_get(struct otto_dsa_priv *priv, int port, int 
 {
 	u32 set, val;
 	int err;
+
+	if (priv->red_ports) {
+		err = regmap_read(priv->map, RTL838X_SRED_PQ_THR_CTRL(port), &val);
+		if (err)
+			return err;
+
+		set = (val >> (queue << 1)) & 3;
+		err = regmap_read(priv->map, RTL838X_SRED_Q_THR(set) + 4, &val);
+		if (err)
+			return err;
+
+		*pages = FIELD_GET(RTL838X_SRED_THR_MAX, val);
+
+		return 0;
+	}
 
 	err = regmap_read(priv->map, RTL838X_FC_P_EGR_THR(port), &val);
 	if (err)
@@ -637,7 +705,7 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 
 	/* Enable egress drop allways on */
 	regmap_write_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(priv->r->cpu_port),
-			  BIT(11), BIT(11));
+			  RTL838X_FC_P_EGR_DROP_ALWAYS, RTL838X_FC_P_EGR_DROP_ALWAYS);
 
 	/* CPU priority (= CPU queue) per trap reason: RMA frames, special traps
 	 * (BPDUs) and routing exceptions 7, an unknown unicast destination 1, all
@@ -652,6 +720,104 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 		     FIELD_PREP(RTL838X_QM_PKT2CPU_INTPRI_2_ROUT_EXCEPT, 7));
 }
 
+/* The set of SRED thresholds in @used with @cfg, or an unused one, or -EBUSY */
+static int otto_qos_838x_red_set_get(struct otto_dsa_priv *priv,
+				     const struct otto_dsa_red_cfg *cfg, u32 *used)
+{
+	int unused = -EBUSY;
+
+	for (int set = RTL838X_SRED_RED; set < RTL838X_SRED_SETS; set++) {
+		if (!(*used & BIT(set)))
+			unused = set;
+		else if (!memcmp(cfg, &priv->red_cfg[set], sizeof(*cfg)))
+			return set;
+	}
+
+	if (unused < 0)
+		return unused;
+
+	*used |= BIT(unused);
+	priv->red_cfg[unused] = *cfg;
+	otto_qos_838x_sred_set(priv, RTL838X_SRED_Q_THR(unused), cfg->min, cfg->max, cfg->rate);
+
+	return unused;
+}
+
+/* The sets of SRED thresholds the ports in @ports use for RED */
+static u32 otto_qos_838x_red_sets(struct otto_dsa_priv *priv, u64 ports)
+{
+	u32 used = 0, sel;
+
+	for (int port = 0; port < priv->r->cpu_port; port++) {
+		if (!(ports & BIT_ULL(port)))
+			continue;
+
+		regmap_read(priv->map, RTL838X_SRED_PQ_THR_CTRL(port), &sel);
+		for (int q = 0; q < MAX_PRIOS; q++)
+			used |= BIT((sel >> (q << 1)) & 3);
+	}
+
+	return used;
+}
+
+static void otto_qos_838x_red_disable(struct otto_dsa_priv *priv, int port)
+{
+	regmap_clear_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(port), RTL838X_FC_P_EGR_DROP_RED);
+	regmap_write(priv->map, RTL838X_SRED_PQ_THR_CTRL(port), 0);
+	priv->red_ports &= ~BIT_ULL(port);
+	if (!priv->red_ports)
+		regmap_clear_bits(priv->map, RTL838X_DROP_ALGO_GLB_CTRL, RTL838X_DROP_ALGO_SRED);
+}
+
+/* All ports have the same drop algorithm, tail drop or SRED. Two of the four sets of SRED
+ * thresholds keep the queues without RED at their tail drop thresholds, see
+ * otto_qos_838x_set_fc_thresholds(). That leaves two settings for all queues with RED.
+ */
+static int otto_qos_838x_red_set(struct otto_dsa_priv *priv, int port,
+				 const struct tc_red_qopt_offload_params **p)
+{
+	u32 used = otto_qos_838x_red_sets(priv, priv->red_ports & ~BIT_ULL(port));
+	const struct otto_dsa_red_cfg *wanted = priv->ports[port].red_cfg;
+	bool red = false;
+	u32 sel = 0;
+	int err;
+
+	/* Two full queues must not keep the switch congested. Four stay below the 1992 pages
+	 * where it drops everything.
+	 */
+	err = otto_qos_red_parse(priv, port, p, RTL838X_FC_GLB_LO_THR / 2 - 1,
+				 OTTO_RED_RATE_SCALE);
+
+	for (int q = 0; q < MAX_PRIOS && !err; q++) {
+		int set;
+
+		if (!wanted[q].max)
+			continue;
+
+		set = otto_qos_838x_red_set_get(priv, &wanted[q], &used);
+		if (set < 0) {
+			dev_warn(priv->dev, "port %d: no room for a third RED setting\n", port);
+			err = set;
+			break;
+		}
+		sel |= RTL838X_SRED_PQ_THR_CTRL_Q(q, set);
+		red = true;
+	}
+
+	if (err || !red) {
+		if (priv->red_ports & BIT_ULL(port))
+			otto_qos_838x_red_disable(priv, port);
+		return err;
+	}
+
+	regmap_write(priv->map, RTL838X_SRED_PQ_THR_CTRL(port), sel);
+	regmap_set_bits(priv->map, RTL838X_DROP_ALGO_GLB_CTRL, RTL838X_DROP_ALGO_SRED);
+	regmap_set_bits(priv->map, RTL838X_FC_P_EGR_DROP_CTRL(port), RTL838X_FC_P_EGR_DROP_RED);
+	priv->red_ports |= BIT_ULL(port);
+
+	return 0;
+}
+
 const struct otto_qos_cfg otto_qos_838x_cfg = {
 	.pri_sel_port_pri = RTL838X_PRI_SEL_PORT_PRI,
 	.pri_sel_port_pri_copy = RTL838X_PRI_SEL_PORT_PRI_MAC,
@@ -660,6 +826,7 @@ const struct otto_qos_cfg otto_qos_838x_cfg = {
 
 	.init = otto_qos_838x_init,
 	.queue_sched_set = otto_qos_838x_queue_sched_set,
+	.red_set = otto_qos_838x_red_set,
 };
 
 static void otto_qos_839x_init(struct otto_dsa_priv *priv)

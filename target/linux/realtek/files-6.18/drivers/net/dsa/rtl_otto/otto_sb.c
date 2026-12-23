@@ -70,8 +70,8 @@ int otto_sb_port_pool_get(struct dsa_switch *ds, int port, unsigned int sb_index
 	return 0;
 }
 
-/* A queue loses what exceeds its threshold while the switch is congested, one of
- * the CPU port at any time
+/* A queue loses what exceeds its threshold while the switch is congested. One of the
+ * CPU port or with RED does so at any time, and mirrored frames are lost in any queue.
  */
 int otto_sb_tc_pool_bind_get(struct dsa_switch *ds, int port, unsigned int sb_index,
 			     u16 tc_index, enum devlink_sb_pool_type pool_type,
