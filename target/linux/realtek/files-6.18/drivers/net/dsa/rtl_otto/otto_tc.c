@@ -531,31 +531,82 @@ static bool otto_tc_flower_may_match_bcast(struct flow_cls_offload *cls)
 	return true;
 }
 
-/* SPN is the same for all members of a LAG, SPM is not, but only some templates have it. */
-static int otto_tc_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr, int port,
-			    struct netlink_ext_ack *extack)
+static bool otto_tc_flow_fits(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx)
+{
+	return priv->pie->rule_template(priv, &flow->rule, idx / PIE_BLOCK_SIZE) >= 0;
+}
+
+/* Write the rule of a flow to an entry, -EBUSY if that is in use or its block has no template
+ * for the rule. The entry is held in pie_use_bm while it is written, as flow offload reserves
+ * none in use, and given back if that fails.
+ */
+static int otto_tc_flow_install(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, int idx)
 {
 	int err;
 
-	if (priv->pie->spm_tells_lag_members) {
-		pr->spm = BIT_ULL(port);
-		pr->spm_m = BIT_ULL(port);
-		err = priv->pie->rule_add(priv, pr);
-		if (err != -EOPNOTSUPP)
+	scoped_guard(mutex, &priv->pie_mutex) {
+		if (test_bit(idx, priv->pie_use_bm) || !otto_tc_flow_fits(priv, flow, idx))
+			return -EBUSY;
+
+		set_bit(idx, priv->pie_use_bm);
+	}
+
+	err = priv->pie->rule_install(priv, &flow->rule, idx);
+	if (err)
+		otto_pie_rule_clear(priv, idx);
+	else if (priv->pie->rule_id_is_log_counter)
+		flow->rule.packet_cntr = idx;
+
+	return err;
+}
+
+/* Install the rule of a flow in the first free entry of a PIE block with a template for it */
+static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	for (int idx = 0; idx < priv->pie->tc_blocks * PIE_BLOCK_SIZE; idx++) {
+		int err = otto_tc_flow_install(priv, flow, idx);
+
+		if (err != -EBUSY)
 			return err;
+	}
+
+	return -EOPNOTSUPP;
+}
+
+/* Whether one of the blocks for tc has a template for the rule of a flow */
+static bool otto_tc_flow_has_template(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
+{
+	for (int block = 0; block < priv->pie->tc_blocks; block++)
+		if (otto_tc_flow_fits(priv, flow, block * PIE_BLOCK_SIZE))
+			return true;
+
+	return false;
+}
+
+/* SPN is the same for all members of a LAG, SPM is not, but only some templates have it. */
+static int otto_tc_flow_add(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow,
+			    struct netlink_ext_ack *extack)
+{
+	struct pie_rule *pr = &flow->rule;
+
+	if (priv->pie->spm_tells_lag_members) {
+		pr->spm = BIT_ULL(flow->port);
+		pr->spm_m = BIT_ULL(flow->port);
+		if (otto_tc_flow_has_template(priv, flow))
+			return otto_tc_flow_place(priv, flow);
 		pr->spm = 0;
 		pr->spm_m = 0;
 	}
 
-	if (priv->lagmembers & BIT_ULL(port)) {
+	if (priv->lagmembers & BIT_ULL(flow->port)) {
 		NL_SET_ERR_MSG_MOD(extack, "the rule cannot tell LAG members apart");
 		return -EOPNOTSUPP;
 	}
 
-	pr->spn = port;
+	pr->spn = flow->port;
 	pr->spn_m = 0x7f;
 
-	return priv->pie->rule_add(priv, pr);
+	return otto_tc_flow_place(priv, flow);
 }
 
 static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
@@ -635,9 +686,9 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_remove;
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
-	 * counter is implied by the rule and only known once pie_rule_add() has
-	 * assigned the ID. That range is kept out of otto_stats_packet_cntr_alloc(),
-	 * so the implied LOG entry cannot alias an L3 route PIE rule's counter.
+	 * counter is implied by the rule: otto_tc_flow_install() sets it. That range
+	 * is kept out of otto_stats_packet_cntr_alloc(), so the implied LOG entry
+	 * cannot alias an L3 route PIE rule's counter.
 	 * Elsewhere the rule logs into a counter of its own from the allocator.
 	 */
 	flow->rule.log_sel = true;
@@ -650,12 +701,10 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
-	err = otto_tc_rule_add(priv, &flow->rule, ingress_port, f->common.extack);
+	err = otto_tc_flow_add(priv, flow, f->common.extack);
 	if (err)
 		goto out_remove;
 
-	if (priv->pie->rule_id_is_log_counter)
-		flow->rule.packet_cntr = flow->rule.id;
 	if (flow->may_match_bcast)
 		p->pie_bcast++;
 	dev_dbg(priv->dev, "using PIE rule counter %d\n", flow->rule.packet_cntr);
