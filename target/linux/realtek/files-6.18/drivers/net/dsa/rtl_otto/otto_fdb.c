@@ -301,6 +301,16 @@ static bool otto_fdb_entry_at(struct otto_dsa_priv *priv, const struct otto_l2_e
 	       (group >= 0 && (priv->lags_port_members[group] & BIT_ULL(e->port)));
 }
 
+/* A host cannot move off a port or a LAG in no bridge. A port that has joined a
+ * LAG is no way to a gateway any more.
+ */
+static bool otto_fdb_nexthop_alone(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+				   int port)
+{
+	return otto_fdb_port_alone(priv, port) &&
+	       (nh->lag || otto_lag_find_group_from_port(priv, port) < 0);
+}
+
 /* Add an L2 nexthop entry for the L3 routing system / PIE forwarding in the SoC
  * Use VID and MAC in otto_l2_entry to find the entry the switch holds for the
  * gateway and mark it as a nexthop by setting its nexthop bit
@@ -337,10 +347,7 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
 	}
 	group = port < 0 ? -ENOENT : otto_lag_find_group_from_port(priv, port);
 
-	/* A host cannot move off a port or a LAG in no bridge. A port that has
-	 * joined a LAG is no way to a gateway any more.
-	 */
-	alone = (group < 0 || nh->lag) && otto_fdb_port_alone(priv, port);
+	alone = otto_fdb_nexthop_alone(priv, nh, port);
 
 	idx = alone ? otto_l2_find_slot(priv, seed, &e) : otto_l2_find(priv, seed, &e);
 
@@ -439,17 +446,23 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_l3_nexthop
 	       e.next_hop && otto_fdb_entry_port(priv, &e) == nh->port;
 }
 
-/* Whether the switch has learnt the gateway @nh names in its VID, in an entry a
- * next hop can name, so that a route waiting for it can take it now
+/* Whether a route that waits for the L2 entry of the gateway @nh names can try
+ * again: the switch has learnt the address in its VID, in an entry a next hop can
+ * name. Behind a port in no bridge nothing is learnt. There the route writes the
+ * entry itself, once whoever else had the address has given it up.
  */
-bool otto_fdb_nexthop_learnt(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+bool otto_fdb_nexthop_ready(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh, int port)
 {
+	u64 seed = priv->l2->hash_seed(nh->mac, nh->rvid);
 	struct otto_l2_entry e = {};
 	int idx;
 
 	guard(mutex)(&priv->reg_mutex);
 
-	idx = otto_l2_find(priv, priv->l2->hash_seed(nh->mac, nh->rvid), &e);
+	if (nh->lag)
+		port = otto_lag_port_from_ifindex(priv, nh->lag);
+	idx = otto_fdb_nexthop_alone(priv, nh, port) ? otto_l2_find_slot(priv, seed, &e) :
+						       otto_l2_find(priv, seed, &e);
 
 	return idx >= 0 && otto_l2_nexthop_reaches(priv, idx);
 }
