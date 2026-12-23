@@ -33,6 +33,11 @@ struct rtl83xx_flow {
 
 #define OTTO_TC_POLICER_RATE_UNIT		2000	/* bytes per second */
 
+#define RTL838X_IGR_BWCTRL_LB_CTRL(port)	(0xABE0 + ((port) * 4))
+#define RTL838X_IGR_BWCTRL_LB_CTRL_P_LB_EN	  BIT(0)
+#define RTL838X_IGR_BWCTRL_PORT_RATE_CTRL(port)	(0xAC58 + ((port) * 4))
+#define RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX	  GENMASK(15, 0)
+
 #define RTL930X_SFLOW_CTRL			(0xBEA0)
 #define RTL930X_BANDWIDTH_CTRL_EGRESS(port)	(0x7660 + (port * 16))
 #define RTL930X_BANDWIDTH_CTRL_INGRESS(port)	(0x8068 + (port * 4))
@@ -1401,6 +1406,25 @@ static int otto_tc_storm_bcast_del(struct otto_dsa_priv *priv, int port,
 	return err;
 }
 
+/* The burst is one threshold for all ports. It is left as it is: as measured on RTL8380M the
+ * bucket never holds less than about 52 kB, and a threshold below 256 blocks the port.
+ */
+static int otto_tc_838x_port_policer_set(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst)
+{
+	int err;
+
+	if (!rate)
+		return regmap_clear_bits(priv->map, RTL838X_IGR_BWCTRL_LB_CTRL(port),
+					 RTL838X_IGR_BWCTRL_LB_CTRL_P_LB_EN);
+
+	err = regmap_write(priv->map, RTL838X_IGR_BWCTRL_PORT_RATE_CTRL(port), rate);
+	if (err)
+		return err;
+
+	return regmap_set_bits(priv->map, RTL838X_IGR_BWCTRL_LB_CTRL(port),
+			       RTL838X_IGR_BWCTRL_LB_CTRL_P_LB_EN);
+}
+
 /* RTL93xx set the limiter for a flower rule without a key already. Both get the same one */
 static int otto_tc_93xx_port_policer_set(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst)
 {
@@ -2024,7 +2048,11 @@ int otto_tc_port_setup_tc(struct dsa_switch *ds, int port, enum tc_setup_type ty
 	}
 }
 
-const struct otto_tc_cfg otto_tc_838x_cfg = {};
+const struct otto_tc_cfg otto_tc_838x_cfg = {
+	.max_policer_rate = RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX,
+
+	.port_policer_set = otto_tc_838x_port_policer_set,
+};
 
 const struct otto_tc_cfg otto_tc_839x_cfg = {};
 
