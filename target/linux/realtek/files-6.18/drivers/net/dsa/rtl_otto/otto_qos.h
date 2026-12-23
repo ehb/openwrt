@@ -34,6 +34,7 @@ extern const struct otto_qos_cfg otto_qos_931x_cfg;
 
 u32 otto_qos_838x_get_egress_rate(struct otto_dsa_priv *priv, int port);
 int otto_qos_838x_set_egress_rate(struct otto_dsa_priv *priv, int port, u32 rate);
+void otto_qos_838x_set_mirror_target(struct otto_dsa_priv *priv, int port, bool target);
 int otto_qos_838x_queue_threshold_get(struct otto_dsa_priv *priv, int port, int queue, u32 *pages);
 u32 otto_qos_839x_get_egress_rate(struct otto_dsa_priv *priv, int port);
 int otto_qos_839x_set_egress_rate(struct otto_dsa_priv *priv, int port, u32 rate);

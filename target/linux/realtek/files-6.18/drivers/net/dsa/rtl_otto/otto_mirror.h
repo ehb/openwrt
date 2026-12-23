@@ -38,6 +38,8 @@ struct otto_mirror_config {
 
 struct otto_mirror_cfg {
 	int (*get_config)(struct otto_mirror_config *config, int group, int port);
+	/* Optional: a user port becomes the target of a group, or is none any more */
+	void (*set_target)(struct otto_dsa_priv *priv, int port, bool target);
 	/* PIE mirrors through a group instead of a copy-to-port action. */
 	bool pie_group;
 };
