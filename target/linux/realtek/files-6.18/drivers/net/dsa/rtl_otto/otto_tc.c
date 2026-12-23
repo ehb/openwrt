@@ -1789,10 +1789,8 @@ static void otto_tc_qdisc_stats(struct otto_dsa_priv *priv, int port, int queue,
 	struct rtnl_link_stats64 hw, sw;
 	struct Qdisc *root;
 
-	if (!priv->qos->queue_drops_update)
-		return;
-
-	priv->qos->queue_drops_update(priv, port);
+	if (priv->qos->queue_drops_update)
+		priv->qos->queue_drops_update(priv, port);
 	for (int q = 0; q < MAX_PRIOS; q++)
 		if (queue < 0 || q == queue)
 			drops += pp->queues[q].drops;

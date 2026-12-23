@@ -57,6 +57,10 @@
 #define RTL838X_RMK_IPRI_CTRL			(0xA460)
 #define RTL838X_RMK_OPRI_CTRL			(0xA464)
 #define RTL838X_SCHED_P_TYPE_CTRL(p)		(0xC04C + (((p) << 7)))
+#define RTL838X_SCHED_Q_CTRL(p, q)		(0xC02C + ((p) << 7) + ((q) << 2))
+#define   RTL838X_SCHED_Q_BORW_TKN		BIT(8)
+#define   RTL838X_SCHED_Q_STRICT		BIT(7)
+#define   RTL838X_SCHED_Q_WEIGHT		GENMASK(6, 0)
 #define RTL838X_SCHED_LB_CTRL(p)		(0xC004 + (((p) << 7)))
 #define RTL838X_FC_P_EGR_DROP_CTRL(p)		(0x6B1C + (((p) << 2)))
 #define RTL838X_FC_P_EGR_THR(p)			(0xB7F0 + (((p) >> 4) << 2))
@@ -472,8 +476,21 @@ static void otto_qos_remap_pcp(struct otto_dsa_priv *priv, int ipri_remap, int n
 		regmap_write(priv->map, ipri_remap + i * 4, v);
 }
 
+/* Strict priority is strict with weight 0: with a weight, the strict queues share by weight
+ * among themselves. Q_BORW_TKN is set after reset and has to stay: it leaves what a queue
+ * does not use to the others.
+ */
+static void otto_qos_838x_queue_sched_set(struct otto_dsa_priv *priv, int port, int queue,
+					  u32 weight, bool strict)
+{
+	u32 v = strict ? RTL838X_SCHED_Q_STRICT : FIELD_PREP(RTL838X_SCHED_Q_WEIGHT, weight);
+
+	regmap_write(priv->map, RTL838X_SCHED_Q_CTRL(port, queue), RTL838X_SCHED_Q_BORW_TKN | v);
+}
+
 static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 {
+	struct dsa_port *dp;
 	u32 v = 0;
 
 	pr_info("Setting up RTL838X QoS\n");
@@ -517,6 +534,9 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 		regmap_write_bits(priv->map, RTL838X_SCHED_LB_CTRL(i), BIT(8), BIT(8));
 	}
 
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		otto_qos_queue_sched_reset(priv, dp->index);
+
 	otto_qos_838x_set_fc_thresholds(priv);
 
 	/* Enable egress drop allways on */
@@ -531,6 +551,7 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 
 const struct otto_qos_cfg otto_qos_838x_cfg = {
 	.init = otto_qos_838x_init,
+	.queue_sched_set = otto_qos_838x_queue_sched_set,
 };
 
 static void otto_qos_839x_init(struct otto_dsa_priv *priv)
