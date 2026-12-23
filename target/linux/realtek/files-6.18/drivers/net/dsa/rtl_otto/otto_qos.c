@@ -122,8 +122,6 @@
 #define RTL930X_SWRED_RATE_MASK			GENMASK(31, 24)
 #define RTL930X_SWRED_MAX_MASK			GENMASK(23, 12)
 #define RTL930X_SWRED_MIN_MASK			GENMASK(11, 0)
-#define RTL930X_SWRED_PAGE_SIZE			256
-#define RTL930X_SWRED_RATE_SCALE		1023
 #define RTL930X_SWRED_DROP_PRECEDENCES		3
 #define RTL930X_SWRED_QUEUES			12
 #define RTL931X_FC_PORT_EGR_DROP_CTRL(port)	(0xA800 + ((port) << 2))
@@ -142,6 +140,12 @@
 						(0xBCA4 + ((port) - 24) * 48 + ((queue) << 2))
 
 #define DSCP_MAP_MAX 64
+
+/* RTL838x and RTL93xx count the packet buffer in pages of this size. A queue between the two
+ * thresholds loses rate / 1023 of its frames, no matter how full it is.
+ */
+#define OTTO_RED_PAGE_SIZE			256
+#define OTTO_RED_RATE_SCALE			1023
 
 enum scheduler_type {
 	WEIGHTED_FAIR_QUEUE = 0,
@@ -458,6 +462,43 @@ out:
 	mutex_unlock(&priv->reg_mutex);
 	if (err)
 		dev_err(priv->dev, "Failed to set queue weights on port %d: %d\n", port, err);
+}
+
+/* Note what RED a port wants for each queue, in units of the hardware. Without an entry in
+ * @p a queue has none, and with one the hardware cannot do, no queue has.
+ */
+static int otto_qos_red_parse(struct otto_dsa_priv *priv, int port,
+			      const struct tc_red_qopt_offload_params **p,
+			      u32 max_pages, u32 max_rate)
+{
+	struct otto_dsa_red_cfg *wanted = priv->ports[port].red_cfg;
+
+	memset(wanted, 0, sizeof(priv->ports[port].red_cfg));
+
+	for (int queue = 0; queue < MAX_PRIOS; queue++) {
+		u32 min, max;
+		u64 rate;
+
+		if (!p[queue])
+			continue;
+
+		min = DIV_ROUND_UP(p[queue]->min, OTTO_RED_PAGE_SIZE);
+		max = p[queue]->max / OTTO_RED_PAGE_SIZE;
+		rate = ((u64)p[queue]->probability * OTTO_RED_RATE_SCALE + U32_MAX) >> 32;
+
+		if (!min || min >= max || max > max_pages || !rate || rate > max_rate) {
+			memset(wanted, 0, sizeof(priv->ports[port].red_cfg));
+			return -EINVAL;
+		}
+
+		wanted[queue] = (struct otto_dsa_red_cfg){
+			.min = min,
+			.max = max,
+			.rate = rate,
+		};
+	}
+
+	return 0;
 }
 
 static void otto_qos_838x_set_queue_thresholds(struct otto_dsa_priv *priv, int set, u32 thr)
@@ -869,35 +910,10 @@ static int otto_qos_red_set(struct otto_dsa_priv *priv, int port,
 			    const struct tc_red_qopt_offload_params **p,
 			    const struct otto_qos_red_ops *ops)
 {
-	struct otto_dsa_red_cfg *wanted = priv->ports[port].red_cfg;
-	int ret, err = 0;
+	int ret, err;
 
-	for (int queue = 0; queue < MAX_PRIOS && !err; queue++) {
-		u32 min, max;
-		u64 rate;
-
-		wanted[queue] = (struct otto_dsa_red_cfg){};
-		if (!p[queue])
-			continue;
-
-		min = DIV_ROUND_UP(p[queue]->min, RTL930X_SWRED_PAGE_SIZE);
-		max = p[queue]->max / RTL930X_SWRED_PAGE_SIZE;
-		rate = ((u64)p[queue]->probability * RTL930X_SWRED_RATE_SCALE + U32_MAX) >> 32;
-
-		if (!min || min >= max || max >= BIT(ops->thr_bits) ||
-		    !rate || rate > FIELD_MAX(RTL930X_SWRED_RATE_MASK))
-			err = -EINVAL;
-		else
-			wanted[queue] = (struct otto_dsa_red_cfg){
-				.min = min,
-				.max = max,
-				.rate = rate,
-			};
-	}
-
-	if (err)
-		memset(wanted, 0, sizeof(priv->red_cfg));
-
+	err = otto_qos_red_parse(priv, port, p, BIT(ops->thr_bits) - 1,
+				 FIELD_MAX(RTL930X_SWRED_RATE_MASK));
 	ret = otto_qos_red_apply(priv, port, ops);
 
 	return err ?: ret;
