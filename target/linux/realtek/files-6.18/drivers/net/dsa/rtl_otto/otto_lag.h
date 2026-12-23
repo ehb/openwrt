@@ -51,6 +51,7 @@ extern const struct otto_lag_cfg otto_lag_930x_cfg;
 extern const struct otto_lag_cfg otto_lag_931x_cfg;
 
 int otto_lag_find_group_from_port(struct otto_dsa_priv *priv, int port);
+int otto_lag_port_from_ifindex(struct otto_dsa_priv *priv, int ifindex);
 int otto_lag_port_change(struct dsa_switch *ds, int port);
 int otto_lag_port_join(struct dsa_switch *ds, int port, struct dsa_lag lag,
 		       struct netdev_lag_upper_info *info,

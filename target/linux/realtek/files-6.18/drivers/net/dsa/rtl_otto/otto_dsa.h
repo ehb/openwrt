@@ -434,6 +434,9 @@ struct otto_dsa_priv {
 	 */
 	int lag_primary[MAX_LAGS];
 
+	/** @lag_ifindex: interface of a LAG that has members, 0 outside init_net */
+	int lag_ifindex[MAX_LAGS];
+
 	/**
 	 * @lag_non_primary: Port (bit) is part of any LAG but not the
 	 * first/primary port which needs to be added in the port matrix
@@ -546,6 +549,7 @@ struct fdb_update_work {
 
 void otto_dsa_vlans_changed(struct otto_dsa_priv *priv);
 void otto_dsa_isolation_changed(struct otto_dsa_priv *priv);
+void otto_dsa_lag_primary_changed(struct otto_dsa_priv *priv, int port);
 void otto_dsa_fdb_port_changed(struct otto_dsa_priv *priv, int old_port);
 void otto_dsa_lag_member_removed(struct otto_dsa_priv *priv, int port);
 void otto_dsa_bridge_sync_sa_action(struct otto_dsa_priv *priv, const struct net_device *br);

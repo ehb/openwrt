@@ -241,12 +241,36 @@ static int otto_l3_port_dev_find(struct net_device *dev, struct otto_l3_ctrl *ct
 					 ctrl->priv);
 }
 
-/* Note the device the gateway of @r is reached on */
+/* Note the device the gateway of @r is reached on. The port that stands for a
+ * LAG changes with its members: otto_fdb_nexthop_add() looks for it.
+ */
 static void otto_l3_route_dev_set(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 				  struct net_device *dev)
 {
+	const struct net_device *lower = is_vlan_dev(dev) ? vlan_dev_real_dev(dev) : dev;
+
 	r->gw_ifindex = dev->ifindex;
 	r->gw_port = otto_l3_port_dev_find(dev, ctrl);
+	r->nh.fdb.lag = netif_is_lag_master(lower) ? lower->ifindex : 0;
+}
+
+/* Whether one of @ports is the way to the gateway of @r, or was */
+static bool otto_l3_route_uses(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *r, u64 ports)
+{
+	int port = r->gw_port;
+
+	if (r->nh.fdb.port < ctrl->priv->ds->num_ports && (ports & BIT_ULL(r->nh.fdb.port)))
+		return true;
+
+	if (r->nh.fdb.lag) {
+		scoped_guard(mutex, &ctrl->priv->reg_mutex)
+			port = otto_lag_port_from_ifindex(ctrl->priv, r->nh.fdb.lag);
+		/* The last one has gone */
+		if (port < 0)
+			return r->attr.action == ROUTE_ACT_FORWARD;
+	}
+
+	return port >= 0 && (ports & BIT_ULL(port));
 }
 
 /* The programmed prefix routes of one address family sit in one dense block of
@@ -1068,20 +1092,18 @@ static int otto_l3_nexthop_update(struct otto_l3_ctrl *ctrl, bool ipv6, int ifin
  * forwarding routes go through would age out, and the bridge may move an
  * entry written for a port that is alone to one of its own ports. Placing the
  * routes again writes the entry of a port that is alone, or traps the route.
+ * It also brings back the routes through a LAG that transmits again.
  */
 static void otto_l3_port_work_do(struct work_struct *work)
 {
 	struct otto_l3_ctrl *ctrl = container_of(work, struct otto_l3_ctrl, port_work);
 	u64 ports = atomic64_xchg(&ctrl->ports_changed, 0);
-	int n_ports = ctrl->priv->ds->num_ports;
 	struct otto_l3_route *r;
 
 	mutex_lock(&ctrl->resource_lock);
 	list_for_each_entry(r, &ctrl->routes_list, list) {
-		bool hit = (r->gw_port >= 0 && (ports & BIT_ULL(r->gw_port))) ||
-			   (r->nh.fdb.port < n_ports && (ports & BIT_ULL(r->nh.fdb.port)));
-
-		if (!hit || !r->attr.valid || r->attr.action != ROUTE_ACT_FORWARD)
+		if (!r->attr.valid || (r->attr.action != ROUTE_ACT_FORWARD && !r->l2_wait) ||
+		    !otto_l3_route_uses(ctrl, r, ports))
 			continue;
 
 		otto_l3_route_update_hw(ctrl, r, r->nh.fdb.mac);
@@ -1269,7 +1291,7 @@ void otto_l3_isolation_changed(struct otto_dsa_priv *priv)
 		mod_delayed_work(priv->wq, &ctrl->isolation_work, 0);
 }
 
-/* The VLAN filtering of a bridge, or the bridges of the ports, changed */
+/* The VLAN filtering of a bridge, or the bridge or LAG of a port, changed */
 void otto_l3_bridge_changed(struct otto_dsa_priv *priv)
 {
 	/* Pairs with the release in otto_l3_probe() */
@@ -3680,7 +3702,8 @@ static void otto_l3_l2_wait_work_do(struct work_struct *work)
 		/* The routes of a gateway mostly follow each other: look once if it is missing */
 		if (otto_l3_row_frozen(ctrl, r) ||
 		    (miss && miss->nh.fdb.mac == r->nh.fdb.mac &&
-		     miss->nh.fdb.rvid == r->nh.fdb.rvid && miss->gw_port == r->gw_port &&
+		     miss->nh.fdb.rvid == r->nh.fdb.rvid &&
+		     miss->nh.fdb.lag == r->nh.fdb.lag && miss->gw_port == r->gw_port &&
 		     miss->switch_mac == r->switch_mac)) {
 			waiting = true;
 			continue;

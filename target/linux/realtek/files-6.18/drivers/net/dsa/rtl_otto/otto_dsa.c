@@ -568,6 +568,12 @@ void otto_dsa_isolation_changed(struct otto_dsa_priv *priv)
 	otto_l3_isolation_changed(priv);
 }
 
+/* Routes through a LAG need a member that transmits, @port is the first one now */
+void otto_dsa_lag_primary_changed(struct otto_dsa_priv *priv, int port)
+{
+	otto_l3_port_changed(priv, port);
+}
+
 /* Queue a recheck for the old port before FDB replaces the entry. */
 void otto_dsa_fdb_port_changed(struct otto_dsa_priv *priv, int old_port)
 				__must_hold(&priv->reg_mutex)
@@ -746,6 +752,19 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 	return 0;
 }
 
+static int otto_dsa_port_lag_join(struct dsa_switch *ds, int port, struct dsa_lag lag,
+				  struct netdev_lag_upper_info *info,
+				  struct netlink_ext_ack *extack)
+{
+	int err = otto_lag_port_join(ds, port, lag, info, extack);
+
+	/* A route through a LAG without a port here waits for one */
+	if (!err)
+		otto_l3_bridge_changed(ds->priv);
+
+	return err;
+}
+
 static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.get_tag_protocol	= otto_dsa_get_tag_protocol,
 	.get_ts_info		= otto_dsa_get_ts_info,
@@ -803,7 +822,7 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.port_policer_del	= otto_tc_port_policer_del,
 
 	.port_lag_change	= otto_lag_port_change,
-	.port_lag_join		= otto_lag_port_join,
+	.port_lag_join		= otto_dsa_port_lag_join,
 	.port_lag_leave		= otto_lag_port_leave,
 
 	.port_pre_bridge_flags	= otto_dsa_port_pre_bridge_flags,
@@ -889,7 +908,7 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 	.port_policer_del	= otto_tc_port_policer_del,
 
 	.port_lag_change	= otto_lag_port_change,
-	.port_lag_join		= otto_lag_port_join,
+	.port_lag_join		= otto_dsa_port_lag_join,
 	.port_lag_leave		= otto_lag_port_leave,
 
 	.port_pre_bridge_flags	= otto_dsa_port_pre_bridge_flags,

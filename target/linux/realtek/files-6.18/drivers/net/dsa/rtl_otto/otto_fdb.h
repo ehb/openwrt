@@ -12,6 +12,7 @@ struct otto_fdb_nexthop {
 	u64 l2_seed;	/* Seed used to claim the entry at l2_id */
 	u64 l2_hold;	/* Generation of the hold, zero if none */
 	u32 dev_id;	/* Stack device */
+	int lag;	/* ifindex of the LAG the gateway is behind, 0 for none */
 	u16 port;
 	u16 rvid;	/* Relay VID/FID for the L2 entry */
 	u16 l2_id;	/* L2 table index */
