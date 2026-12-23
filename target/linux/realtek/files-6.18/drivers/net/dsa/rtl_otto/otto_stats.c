@@ -724,8 +724,6 @@ void otto_stats_init_counters(struct otto_dsa_priv *priv)
 	}
 
 	INIT_DELAYED_WORK(&priv->counters_work, otto_stats_poll_counters);
-	queue_delayed_work(priv->wq, &priv->counters_work,
-			   priv->stats->counter_poll_interval);
 }
 
 static bool otto_stats_mib_shown(struct otto_dsa_priv *priv, int port,

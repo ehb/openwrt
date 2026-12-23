@@ -1116,6 +1116,8 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		goto err_register_switch;
 	}
 
+	queue_delayed_work(priv->wq, &priv->counters_work, priv->stats->counter_poll_interval);
+
 	/* dsa_to_port returns dsa_port from the port list in
 	 * dsa_switch_tree, the tree is built when the switch
 	 * is registered by dsa_register_switch
