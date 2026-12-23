@@ -22,6 +22,9 @@
 #define   RTL838X_PTP_TIMER_EN			BIT(1)
 #define RTL838X_PTP_ITAG_TPID			(0xE3F8)
 #define RTL838X_PTP_TIME			(0xE408)
+#define RTL838X_PTP_OFFLOAD_CTRL		(0xE418)
+#define   RTL838X_PTP_OFFLOAD_EN		BIT(9)
+#define   RTL838X_PTP_OFFLOAD_SAVE_TIME		BIT(8)
 
 /* A port notes one event of each kind, with its sequence number and time, and ignores
  * further ones until its bit in EVENTS is cleared by writing 1. TIME shows the time of
@@ -47,12 +50,20 @@
 #define OTTO_PTP_RX				4
 #define OTTO_PTP_EVENTS				8
 
+#define OTTO_PTP_TX_TIMEOUT			msecs_to_jiffies(40)
+
 struct otto_ptp_port {
 	struct kernel_hwtstamp_config config;
 	u32 base;
 	u64 units[OTTO_PTP_EVENTS];
 	u16 seq[OTTO_PTP_EVENTS];
 	u8 valid;	/* events with a timestamp nobody has taken yet */
+
+	/* The frame whose transmit timestamp somebody waits for */
+	struct sk_buff *tx_skb;
+	unsigned long tx_timeout;
+	u16 tx_seq;
+	u8 tx_event;
 };
 
 struct otto_ptp {
@@ -171,17 +182,6 @@ static int otto_ptp_settime64(struct ptp_clock_info *info, const struct timespec
 	return 0;
 }
 
-static long otto_ptp_aux_work(struct ptp_clock_info *info)
-{
-	struct otto_ptp *ptp = container_of(info, struct otto_ptp, info);
-
-	spin_lock_bh(&ptp->lock);
-	timecounter_read(&ptp->tc);
-	spin_unlock_bh(&ptp->lock);
-
-	return OTTO_PTP_REFRESH;
-}
-
 static struct otto_ptp_port *otto_ptp_port(struct otto_dsa_priv *priv, int port)
 {
 	u64 ports = priv->r->ptp_ports;
@@ -288,17 +288,113 @@ bool otto_ptp_port_rxtstamp(struct dsa_switch *ds, int port, struct sk_buff *skb
 	return false;
 }
 
+void otto_ptp_port_txtstamp(struct dsa_switch *ds, int port, struct sk_buff *skb)
+{
+	struct otto_ptp_port *pp = otto_ptp_port(ds->priv, port);
+	struct otto_dsa_priv *priv = ds->priv;
+	struct sk_buff *clone;
+	int msgtype;
+	u16 seq;
+
+	if (!pp || pp->config.tx_type != HWTSTAMP_TX_ON)
+		return;
+
+	msgtype = otto_ptp_msgtype(skb, ptp_classify_raw(skb), &seq);
+	if (msgtype < 0)
+		return;
+
+	clone = skb_clone_sk(skb);
+	if (!clone)
+		return;
+
+	spin_lock_bh(&priv->ptp->lock);
+	if (!pp->tx_skb) {
+		/* With an older event of this kind the switch would ignore the frame */
+		otto_ptp_port_collect(priv->ptp, pp);
+		pp->valid &= ~BIT(msgtype);
+
+		skb_shinfo(clone)->tx_flags |= SKBTX_IN_PROGRESS;
+		pp->tx_skb = clone;
+		pp->tx_event = msgtype;
+		pp->tx_seq = seq;
+		pp->tx_timeout = jiffies + OTTO_PTP_TX_TIMEOUT;
+		clone = NULL;
+	}
+	spin_unlock_bh(&priv->ptp->lock);
+
+	/* One at a time, like mv88e6xxx. ptp4l waits for the timestamp of each. */
+	if (clone)
+		kfree_skb(clone);
+	else
+		ptp_schedule_worker(priv->ptp->clock, 0);
+}
+
+/* Return true if the port still waits for a timestamp */
+static bool otto_ptp_port_tx_poll(struct otto_ptp *ptp, int port)
+{
+	struct otto_ptp_port *pp = otto_ptp_port(ptp->priv, port);
+	struct skb_shared_hwtstamps hwtstamps;
+	struct sk_buff *skb;
+	bool done, waits;
+
+	if (!pp)
+		return false;
+
+	spin_lock_bh(&ptp->lock);
+	skb = pp->tx_skb;
+	done = skb && otto_ptp_port_take(ptp, pp, pp->tx_event, pp->tx_seq, &hwtstamps);
+	waits = skb && !done && time_before(jiffies, pp->tx_timeout);
+	if (!waits)
+		pp->tx_skb = NULL;
+	spin_unlock_bh(&ptp->lock);
+
+	if (done) {
+		skb_complete_tx_timestamp(skb, &hwtstamps);
+	} else if (skb && !waits) {
+		dev_warn_ratelimited(ptp->priv->dev, "port %d: no transmit timestamp\n", port);
+		kfree_skb(skb);
+	}
+
+	return waits;
+}
+
+static long otto_ptp_aux_work(struct ptp_clock_info *info)
+{
+	struct otto_ptp *ptp = container_of(info, struct otto_ptp, info);
+	ktime_t end = ktime_add_ms(ktime_get(), 10);
+	bool waits;
+
+	/* ptp4l gives up after 10 ms, which is a jiffy. So sleep for less until then,
+	 * the frame usually leaves at once.
+	 */
+	do {
+		waits = false;
+		for (int port = 0; port < ptp->priv->r->cpu_port; port++)
+			waits |= otto_ptp_port_tx_poll(ptp, port);
+		if (!waits)
+			break;
+		usleep_range(50, 100);
+	} while (ktime_before(ktime_get(), end));
+
+	spin_lock_bh(&ptp->lock);
+	timecounter_read(&ptp->tc);
+	spin_unlock_bh(&ptp->lock);
+
+	return waits ? 1 : OTTO_PTP_REFRESH;
+}
+
 static void otto_ptp_port_configure(struct otto_dsa_priv *priv, int port,
 				    const struct kernel_hwtstamp_config *config)
 {
 	struct otto_ptp_port *pp = otto_ptp_port(priv, port);
 	bool rx = config->rx_filter != HWTSTAMP_FILTER_NONE;
+	bool tx = config->tx_type != HWTSTAMP_TX_OFF;
 
 	spin_lock_bh(&priv->ptp->lock);
 	pp->config = *config;
 	pp->valid = 0;
 	regmap_write(priv->map, pp->base + RTL838X_PTP_PORT_CTRL,
-		     RTL838X_PTP_PORT_EVENTS | (rx ? RTL838X_PTP_PORT_EN : 0));
+		     RTL838X_PTP_PORT_EVENTS | (rx || tx ? RTL838X_PTP_PORT_EN : 0));
 	spin_unlock_bh(&priv->ptp->lock);
 
 	/* The switch must not forward them: PTP ends at this port */
@@ -326,7 +422,7 @@ int otto_ptp_port_hwtstamp_set(struct dsa_switch *ds, int port,
 	if (!otto_ptp_port(ds->priv, port))
 		return -EOPNOTSUPP;
 
-	if (config->tx_type != HWTSTAMP_TX_OFF)
+	if (config->tx_type != HWTSTAMP_TX_OFF && config->tx_type != HWTSTAMP_TX_ON)
 		return -ERANGE;
 
 	switch (config->rx_filter) {
@@ -352,9 +448,10 @@ void otto_ptp_get_ts_info(struct otto_dsa_priv *priv, int port,
 	if (!otto_ptp_port(priv, port))
 		return;
 
-	info->so_timestamping |= SOF_TIMESTAMPING_RX_HARDWARE | SOF_TIMESTAMPING_RAW_HARDWARE;
+	info->so_timestamping |= SOF_TIMESTAMPING_TX_HARDWARE | SOF_TIMESTAMPING_RX_HARDWARE |
+				 SOF_TIMESTAMPING_RAW_HARDWARE;
 	info->phc_index = ptp_clock_index(priv->ptp->clock);
-	info->tx_types = BIT(HWTSTAMP_TX_OFF);
+	info->tx_types = BIT(HWTSTAMP_TX_OFF) | BIT(HWTSTAMP_TX_ON);
 	info->rx_filters = BIT(HWTSTAMP_FILTER_NONE) | BIT(HWTSTAMP_FILTER_PTP_V2_L2_EVENT);
 }
 
@@ -385,6 +482,18 @@ static bool otto_ptp_ticks(struct otto_ptp *ptp)
 	return !err && before != after;
 }
 
+static void otto_ptp_enable(struct otto_dsa_priv *priv, bool enable)
+{
+	/* The offload writes a time into messages without the two-step flag, also into those
+	 * the switch forwards. SAVE_TIME makes the ports note such messages when they send
+	 * them, without it a Delay_Req would never get a timestamp.
+	 */
+	regmap_update_bits(priv->map, RTL838X_PTP_OFFLOAD_CTRL,
+			   RTL838X_PTP_OFFLOAD_EN | RTL838X_PTP_OFFLOAD_SAVE_TIME,
+			   enable ? RTL838X_PTP_OFFLOAD_SAVE_TIME : RTL838X_PTP_OFFLOAD_EN);
+	regmap_assign_bits(priv->map, RTL838X_PTP_TIMER_CTRL, RTL838X_PTP_TIMER_EN, enable);
+}
+
 int otto_ptp_init(struct otto_dsa_priv *priv)
 {
 	struct otto_ptp *ptp;
@@ -407,7 +516,7 @@ int otto_ptp_init(struct otto_dsa_priv *priv)
 	for (int i = 0; i < ARRAY_SIZE(ptp->ports); i++)
 		ptp->ports[i].base = RTL838X_PTP_PORT(i);
 
-	regmap_set_bits(priv->map, RTL838X_PTP_TIMER_CTRL, RTL838X_PTP_TIMER_EN);
+	otto_ptp_enable(priv, true);
 	if (!otto_ptp_ticks(ptp)) {
 		dev_info(priv->dev, "no PTP clock\n");
 		err = 0;
@@ -435,7 +544,7 @@ int otto_ptp_init(struct otto_dsa_priv *priv)
 	return 0;
 
 stop:
-	regmap_clear_bits(priv->map, RTL838X_PTP_TIMER_CTRL, RTL838X_PTP_TIMER_EN);
+	otto_ptp_enable(priv, false);
 
 	return err;
 }
@@ -453,6 +562,8 @@ void otto_ptp_exit(struct otto_dsa_priv *priv)
 			otto_ptp_port_configure(priv, port, &off);
 
 	ptp_clock_unregister(ptp->clock);
-	regmap_clear_bits(priv->map, RTL838X_PTP_TIMER_CTRL, RTL838X_PTP_TIMER_EN);
+	for (int i = 0; i < ARRAY_SIZE(ptp->ports); i++)
+		kfree_skb(ptp->ports[i].tx_skb);
+	otto_ptp_enable(priv, false);
 	priv->ptp = NULL;
 }

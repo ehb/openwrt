@@ -864,6 +864,7 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.port_hwtstamp_get	= otto_ptp_port_hwtstamp_get,
 	.port_hwtstamp_set	= otto_ptp_port_hwtstamp_set,
 	.port_rxtstamp		= otto_ptp_port_rxtstamp,
+	.port_txtstamp		= otto_ptp_port_txtstamp,
 };
 
 static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {

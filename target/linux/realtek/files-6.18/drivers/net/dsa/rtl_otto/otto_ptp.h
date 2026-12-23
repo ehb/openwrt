@@ -24,6 +24,7 @@ int otto_ptp_port_hwtstamp_set(struct dsa_switch *ds, int port,
 			       struct netlink_ext_ack *extack);
 bool otto_ptp_port_rxtstamp(struct dsa_switch *ds, int port, struct sk_buff *skb,
 			    unsigned int type);
+void otto_ptp_port_txtstamp(struct dsa_switch *ds, int port, struct sk_buff *skb);
 
 #else
 
@@ -45,6 +46,7 @@ static inline void otto_ptp_get_ts_info(struct otto_dsa_priv *priv, int port,
 #define otto_ptp_port_hwtstamp_get NULL
 #define otto_ptp_port_hwtstamp_set NULL
 #define otto_ptp_port_rxtstamp NULL
+#define otto_ptp_port_txtstamp NULL
 
 #endif
 
