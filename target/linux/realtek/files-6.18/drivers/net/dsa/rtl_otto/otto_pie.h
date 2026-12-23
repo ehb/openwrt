@@ -32,7 +32,6 @@ struct otto_pie_cfg {
 	bool cls_flower;		/* Supports ingress tc flower offload */
 	bool spm_tells_lag_members;	/* SPM holds the physical port, SPN the LAG */
 	int (*init)(struct otto_dsa_priv *priv);
-	void (*rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *pr);
 	/* The template of a block that covers a rule, and writing a rule to an entry */
 	int (*rule_template)(struct otto_dsa_priv *priv, struct pie_rule *pr, int block);
 	int (*rule_install)(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);

@@ -61,8 +61,8 @@
 #define N_FIXED_FIELDS 12
 #define N_FIXED_FIELDS_RTL931X 14
 
-/* Free a PIE entry by writing an empty one. Unlike pie_rule_rm(), which on RTL838x turns
- * off the lookup of the block for the clear command, this leaves the other rules in use.
+/* Free a PIE entry by writing an empty one. Unlike the clear command, for which RTL838x
+ * turns off the lookup of the block, this leaves the other rules in use.
  * A failed write may or may not have reached the table and is repeated once. An entry
  * that still cannot be cleared stays marked as used.
  */
@@ -1158,16 +1158,6 @@ static int otto_pie_838x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	return err;
 }
 
-static void otto_pie_838x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int idx = pr->id;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	if (!otto_pie_838x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
-}
-
 /* Initializes the Packet Inspection Engine:
  * powers it up, enables default matching templates for all blocks
  * and clears all rules possibly installed by u-boot
@@ -1246,7 +1236,6 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.init = otto_pie_838x_init,
 	.rule_install = otto_pie_838x_rule_install,
 	.rule_read = otto_pie_838x_rule_read,
-	.rule_rm = otto_pie_838x_rule_rm,
 	.rule_template = otto_pie_838x_rule_template,
 	.rule_write = otto_pie_838x_rule_write,
 };
@@ -2067,16 +2056,6 @@ static int otto_pie_839x_rule_install(struct otto_dsa_priv *priv, struct pie_rul
 	return err;
 }
 
-static void otto_pie_839x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int idx = pr->id;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	if (!otto_pie_839x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
-}
-
 static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 {
 	u8 fields[N_FIXED_FIELDS];
@@ -2165,7 +2144,6 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.init = otto_pie_839x_init,
 	.rule_install = otto_pie_839x_rule_install,
 	.rule_read = otto_pie_839x_rule_read,
-	.rule_rm = otto_pie_839x_rule_rm,
 	.rule_template = otto_pie_839x_rule_template,
 	.rule_write = otto_pie_839x_rule_write,
 };
@@ -2782,19 +2760,6 @@ out:
 	return err;
 }
 
-static void otto_pie_930x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int idx = pr->id;
-
-	if (idx < 0 || idx >= priv->pie->n_blocks * PIE_BLOCK_SIZE)
-		return;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	if (!otto_pie_930x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
-}
-
 static int otto_pie_930x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
@@ -2851,7 +2816,6 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 
 	.init = otto_pie_930x_init,
 	.rule_install = otto_pie_930x_rule_install,
-	.rule_rm = otto_pie_930x_rule_rm,
 	.rule_template = otto_pie_930x_rule_template,
 	.rule_write = otto_pie_930x_rule_write,
 };
@@ -3391,16 +3355,6 @@ out:
 	return err;
 }
 
-static void otto_pie_931x_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	int idx = pr->id;
-
-	guard(mutex)(&priv->pie_mutex);
-
-	if (!otto_pie_931x_rule_del(priv, idx, idx))
-		clear_bit(idx, priv->pie_use_bm);
-}
-
 static int otto_pie_931x_init(struct otto_dsa_priv *priv)
 {
 	u32 template_selectors;
@@ -3467,7 +3421,6 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 
 	.init = otto_pie_931x_init,
 	.rule_install = otto_pie_931x_rule_install,
-	.rule_rm = otto_pie_931x_rule_rm,
 	.rule_template = otto_pie_931x_rule_template,
 	.rule_write = otto_pie_931x_rule_write,
 };
