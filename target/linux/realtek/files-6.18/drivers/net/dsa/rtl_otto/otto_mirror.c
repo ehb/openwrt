@@ -68,11 +68,6 @@ static int otto_mirror_930x_get_config(struct otto_mirror_config *config, int gr
 	config->val = BIT(0);
 	config->val |= port << 9;
 
-	/* mirror mode: let mirrored packets follow TX settings of
-	 * mirroring port
-	 */
-	config->val |= BIT(5);
-
 	/* direction of traffic to be mirrored when a packet
 	 * hits both SPM and DPM ports: prefer egress
 	 */
@@ -90,11 +85,6 @@ static int otto_mirror_931x_get_config(struct otto_mirror_config *config, int gr
 	/* Enable mirroring to destination port */
 	config->val = BIT(0);
 	config->val |= port << 9;
-
-	/* mirror mode: let mirrored packets follow TX settings of
-	 * mirroring port
-	 */
-	config->val |= BIT(5);
 
 	/* direction of traffic to be mirrored when a packet
 	 * hits both SPM and DPM ports: prefer egress
