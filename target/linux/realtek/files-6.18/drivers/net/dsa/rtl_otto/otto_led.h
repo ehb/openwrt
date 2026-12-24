@@ -8,6 +8,7 @@
 
 struct device_node;
 struct otto_dsa_priv;
+struct otto_led_sw;
 struct otto_led_sw_cfg;
 
 struct otto_led_cfg {
@@ -20,6 +21,7 @@ struct otto_led_cfg {
 	u32 glb_ctrl;
 	u32 port_num;
 	u32 set_ctrl;
+	bool can_bicolor;
 	bool per_port_sets;
 	bool validate_mode;
 	bool wide_mask;
@@ -36,6 +38,7 @@ extern const struct otto_led_cfg otto_led_931x_cfg;
 struct otto_led_port {
 	u32 set;
 	int count;
+	struct otto_led_sw *bicolor;
 };
 
 struct device_node *otto_led_find_node(struct otto_dsa_priv *priv);
@@ -44,11 +47,14 @@ int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *no
 void otto_led_init(struct otto_dsa_priv *priv);
 
 #if IS_ENABLED(CONFIG_NET_DSA_OTTO_LEDS)
+extern const struct otto_led_sw_cfg otto_led_sw_838x_cfg;
 extern const struct otto_led_sw_cfg otto_led_sw_930x_cfg;
 
 void otto_led_sw_init(struct otto_dsa_priv *priv, const struct device_node *node);
+void otto_led_sw_link(struct otto_dsa_priv *priv, int port, bool up);
 #else
 static inline void otto_led_sw_init(struct otto_dsa_priv *priv, const struct device_node *node) {}
+static inline void otto_led_sw_link(struct otto_dsa_priv *priv, int port, bool up) {}
 #endif
 
 #endif /* _OTTO_LED_H */

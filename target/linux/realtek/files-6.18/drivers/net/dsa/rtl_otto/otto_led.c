@@ -366,6 +366,11 @@ void otto_led_init(struct otto_dsa_priv *priv)
 
 const struct otto_led_cfg otto_led_838x_cfg = {
 	.compatible = "realtek,rtl8380-leds",
+	.can_bicolor = true,
+#if IS_ENABLED(CONFIG_NET_DSA_OTTO_LEDS)
+	.sw = &otto_led_sw_838x_cfg,
+#endif
+
 	.init = otto_led_838x_init,
 };
 
