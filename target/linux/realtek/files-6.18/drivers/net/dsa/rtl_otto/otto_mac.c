@@ -11,6 +11,7 @@
 #include <linux/regmap.h>
 #include <net/dsa.h>
 
+#include "otto_led.h"
 #include "otto_mac.h"
 #include "otto_dsa.h"
 
@@ -554,6 +555,8 @@ static void otto_mac_83xx_phylink_link_down(struct phylink_config *config,
 	/* No longer force link */
 	regmap_update_bits(priv->map, priv->mac->force_mode_ctrl(port),
 			   cfg->force_en_mask | cfg->fc_force_en_mask | cfg->link_up_mask, 0);
+
+	otto_led_sw_link(priv, port, false);
 }
 
 static void otto_mac_93xx_phylink_link_down(struct phylink_config *config,
@@ -614,6 +617,8 @@ static void otto_mac_83xx_phylink_link_up(struct phylink_config *config,
 		spdsel = RTL_SPEED_100;
 	else
 		spdsel = RTL_SPEED_10;
+
+	otto_led_sw_link(priv, port, true);
 
 	cfg = &priv->mac->force_mode;
 
