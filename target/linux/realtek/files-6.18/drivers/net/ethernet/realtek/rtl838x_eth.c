@@ -593,13 +593,25 @@ static void rteth_reclaim_tx_ring(struct rteth_ctrl *ctrl, int r)
 	}
 }
 
-/* Returns whether frames are still outstanding on a running queue */
+/* A full ring stops its queue, and only a freed slot may start it again. A queue that was
+ * stopped for a reset or because the device goes down has to stay that way.
+ */
+static void rteth_wake_tx_queue(struct rteth_ctrl *ctrl, struct netdev_queue *txq)
+{
+	guard(spinlock)(&ctrl->tx_lock);
+
+	if (ctrl->reset_state == RTETH_RESET_IDLE)
+		netif_tx_wake_queue(txq);
+}
+
+/* Returns whether frames are still outstanding */
 static bool rteth_reclaim_tx_rings(struct rteth_ctrl *ctrl, bool skip_idle)
 {
 	bool outstanding = false;
 
 	for (int r = 0; r < RTETH_TX_RINGS; r++) {
 		struct netdev_queue *txq;
+		unsigned int left;
 
 		/* Cached-memory fast path, made stable by the lock below */
 		if (skip_idle &&
@@ -611,11 +623,12 @@ static bool rteth_reclaim_tx_rings(struct rteth_ctrl *ctrl, bool skip_idle)
 
 		__netif_tx_lock(txq, smp_processor_id());
 
-		if (!netif_xmit_frozen_or_stopped(txq)) {
-			rteth_reclaim_tx_ring(ctrl, r);
-			if (ctrl->tx_info[r].send_count != ctrl->tx_info[r].clean_count)
-				outstanding = true;
-		}
+		rteth_reclaim_tx_ring(ctrl, r);
+		left = ctrl->tx_info[r].send_count - ctrl->tx_info[r].clean_count;
+		if (left)
+			outstanding = true;
+		if (unlikely(netif_tx_queue_stopped(txq)) && left < RTETH_TX_RING_SIZE)
+			rteth_wake_tx_queue(ctrl, txq);
 
 		__netif_tx_unlock(txq);
 	}
