@@ -20,6 +20,15 @@
 #define RTL838X_STORM_CTRL_LB_CTRL(port)	(0x4884 + (port) * 4)
 #define RTL838X_STORM_CTRL_LB_CTRL_BC_LB_EN	  BIT(0)
 
+#define RTL839X_STORM_CTRL_CTRL			0x1800
+#define RTL839X_STORM_CTRL_LB_TICK_TKN_CTRL	0x1804	/* + 4: all but 10G ports */
+/* Two words per port, the second one holds the burst */
+#define RTL839X_STORM_CTRL_PORT_UC(port)	(0x185c + (port) * 8)
+#define RTL839X_STORM_CTRL_PORT_MC(port)	(0x19fc + (port) * 8)
+#define RTL839X_STORM_CTRL_PORT_BC(port)	(0x1b9c + (port) * 8)
+#define RTL839X_STORM_CTRL_PORT_RATE		  GENMASK(19, 0)	/* all ones: no limit */
+#define RTL839X_STORM_CTRL_PORT_BURST		  GENMASK(15, 0)
+
 #define RTL930X_STORM_LB_PPS_CTRL		0x8a68
 #define RTL930X_STORM_PORT_BC_CTRL		0x8c50
 #define RTL930X_STORM_PORT_BC_LB_RST		0x8d38
@@ -100,6 +109,46 @@ const struct otto_storm_cfg otto_storm_838x_cfg = {
 
 	.bcast_set = otto_storm_838x_bcast_set,
 	.init = otto_storm_838x_init,
+};
+
+static void otto_storm_839x_init(struct otto_dsa_priv *priv)
+{
+	struct dsa_port *dp;
+
+	/* The tick for a system clock of 250 MHz */
+	otto_storm_83xx_init(priv, RTL839X_STORM_CTRL_CTRL,
+			     RTL839X_STORM_CTRL_LB_TICK_TKN_CTRL + 4, 238);
+
+	dsa_switch_for_each_user_port(dp, priv->ds) {
+		regmap_set_bits(priv->map, RTL839X_STORM_CTRL_PORT_UC(dp->index),
+				RTL839X_STORM_CTRL_PORT_RATE);
+		regmap_set_bits(priv->map, RTL839X_STORM_CTRL_PORT_MC(dp->index),
+				RTL839X_STORM_CTRL_PORT_RATE);
+		regmap_set_bits(priv->map, RTL839X_STORM_CTRL_PORT_BC(dp->index),
+				RTL839X_STORM_CTRL_PORT_RATE);
+	}
+}
+
+static int otto_storm_839x_bcast_set(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst)
+{
+	u32 reg = RTL839X_STORM_CTRL_PORT_BC(port);
+	int err;
+
+	if (!rate)
+		return regmap_set_bits(priv->map, reg, RTL839X_STORM_CTRL_PORT_RATE);
+
+	err = regmap_write(priv->map, reg + 4, FIELD_PREP(RTL839X_STORM_CTRL_PORT_BURST, burst));
+
+	return err ?: regmap_write(priv->map, reg, FIELD_PREP(RTL839X_STORM_CTRL_PORT_RATE, rate));
+}
+
+const struct otto_storm_cfg otto_storm_839x_cfg = {
+	.max_burst = RTL839X_STORM_CTRL_PORT_BURST,
+	.max_rate = RTL839X_STORM_CTRL_PORT_RATE - 1,
+	.milli_pkts = 1000,
+
+	.bcast_set = otto_storm_839x_bcast_set,
+	.init = otto_storm_839x_init,
 };
 
 static void otto_storm_93xx_init(struct otto_dsa_priv *priv, u32 tick)

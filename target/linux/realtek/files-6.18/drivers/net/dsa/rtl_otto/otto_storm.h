@@ -24,6 +24,7 @@ struct otto_storm_cfg {
 };
 
 extern const struct otto_storm_cfg otto_storm_838x_cfg;
+extern const struct otto_storm_cfg otto_storm_839x_cfg;
 extern const struct otto_storm_cfg otto_storm_930x_cfg;
 extern const struct otto_storm_cfg otto_storm_931x_cfg;
 

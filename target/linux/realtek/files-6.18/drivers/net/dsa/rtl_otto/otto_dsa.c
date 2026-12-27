@@ -1424,6 +1424,7 @@ static const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 	.pie = &otto_pie_839x_cfg,
 	.qos = &otto_qos_839x_cfg,
 	.stats = &otto_stats_839x_cfg,
+	.storm = &otto_storm_839x_cfg,
 	.rma = &otto_rma_839x_cfg,
 	.stp = &otto_stp_839x_cfg,
 	.tc = &otto_tc_839x_cfg,
