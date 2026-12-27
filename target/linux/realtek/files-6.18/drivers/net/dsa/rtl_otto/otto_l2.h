@@ -51,7 +51,7 @@ struct otto_l2_cfg {
 	u8 bucket_size;
 	/* An L3 next hop can name a CAM entry by its L2 index */
 	bool cam_nexthop;
-	enum otto_table_id cam_tbl;
+	enum otto_table_id cam_tbl;	/* not set: the switch does not look entries up there */
 	int ctrl_1;
 	u8 entry_words;
 	u32 port_action_bits;	/* Bits per port in SA and move action registers */

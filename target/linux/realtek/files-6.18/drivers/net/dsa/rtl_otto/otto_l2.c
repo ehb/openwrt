@@ -77,6 +77,7 @@
 #define RTL931X_L2_AGE_CTRL			(0xC804)
 #define RTL931X_L2_BC_FLD_PMSK			(0xC8FC)
 #define RTL931X_L2_CTRL				(0xC800)
+#define RTL931X_L2_CTRL_LUTCAM_EN		BIT(12)
 #define RTL931X_L2_CTRL_L2_STT_MV_REF		BIT(13)
 #define RTL931X_L2_GLB_STT_PORT_MV_ACT		(0xc8cc)
 #define RTL931X_L2_GLB_STT_PORT_MV_LRN		(0xC8D0)
@@ -163,7 +164,7 @@ void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 int otto_l2_table_init(struct otto_dsa_priv *priv)
 {
 	int hash_rows = otto_table_rows(priv->l2->uc_tbl);
-	int cam_rows = otto_table_rows(priv->l2->cam_tbl);
+	int cam_rows = priv->l2->cam_tbl ? otto_table_rows(priv->l2->cam_tbl) : 0;
 
 	if (hash_rows < 0)
 		return hash_rows;
@@ -1315,6 +1316,9 @@ static bool otto_l2_931x_hash_msb(struct otto_dsa_priv *priv, int idx, u16 rvid)
 
 static void otto_l2_931x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* The vendor SDK keeps L2 entries out of the CAM on this family */
+	regmap_clear_bits(priv->map, RTL931X_L2_CTRL, RTL931X_L2_CTRL_LUTCAM_EN);
+
 	/* Use per-port and per-trunk static move actions instead of the global one. */
 	regmap_set_bits(priv->map, RTL931X_L2_CTRL, RTL931X_L2_CTRL_L2_STT_MV_REF);
 
@@ -1546,7 +1550,6 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.age_unit = 8000,
 	.age_unit_mask = GENMASK(20, 0),
 	.bucket_size = 8,
-	.cam_tbl = RTL9310_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL931X_L2_AGE_CTRL,
 	.entry_words = 4,
 	.port_action_bits = 3,
