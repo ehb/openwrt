@@ -1,0 +1,19 @@
+hotplug: do not ask for a zone without a name
+
+An interface which no zone covers may name its zone in its ubus data. Most
+do not, such as loopback, and 20-firewall then starts fw4 a second time to
+look up a zone with an empty name, which never exists.
+
+On an RTL8380 (MIPS 4KEc, 500 MHz) such a query takes more than 2 seconds
+during the start.
+
+--- a/root/etc/hotplug.d/iface/20-firewall
++++ b/root/etc/hotplug.d/iface/20-firewall
+@@ -3,6 +3,7 @@
+ has_zone() {
+ 	fw4 -q network "$INTERFACE" >/dev/null && return 0
+ 	eval $(ubus call "network.interface.$INTERFACE" status | jsonfilter -e 'ZONE=@.data.zone')
++	[ -n "$ZONE" ] || return 1
+ 	fw4 -q zone "$ZONE" >/dev/null
+ }
+
