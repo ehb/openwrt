@@ -1,0 +1,91 @@
+--- a/service/service.h
++++ b/service/service.h
+@@ -44,6 +44,7 @@ struct service {
+ 	const char *name;
+ 	bool deleted;
+ 	bool autostart;
++	bool running_hook;
+ 	bool container;
+
+ 	struct blob_attr *trigger;
+@@ -61,6 +62,7 @@ void service_validate_dump(struct blob_b
+ void service_validate_dump_all(struct blob_buf *b, char *p, char *s);
+ int service_start_early(char *name, char *cmdline, char *user, char *group);
+ void service_stopped(struct service *s);
++void service_running(struct service *s);
+ void service_validate_del(struct service *s);
+ void service_event(const char *type, const char *service, const char *instance);
+ void service_data_trigger(struct blobmsg_list *list);
+--- a/service/service.c
++++ b/service/service.c
+@@ -164,6 +164,7 @@ enum {
+ 	SERVICE_SET_AUTOSTART,
+ 	SERVICE_SET_DATA,
+ 	SERVICE_SET_ONCE,
++	SERVICE_SET_RUNNING_HOOK,
+ 	__SERVICE_SET_MAX
+ };
+
+@@ -176,6 +177,7 @@ static const struct blobmsg_policy servi
+ 	[SERVICE_SET_AUTOSTART] = { "autostart", BLOBMSG_TYPE_BOOL },
+ 	[SERVICE_SET_DATA] = { "data", BLOBMSG_TYPE_TABLE },
+ 	[SERVICE_SET_ONCE] = { "once", BLOBMSG_TYPE_BOOL },
++	[SERVICE_SET_RUNNING_HOOK] = { "running_hook", BLOBMSG_TYPE_BOOL },
+ };
+
+ static int
+@@ -199,6 +201,13 @@ service_update_data(struct service *s, s
+ 	return 0;
+ }
+
++/* Lets the init script know, unless it has said that it does not care */
++void service_running(struct service *s)
++{
++	if (s->running_hook)
++		rc(s->name, "running");
++}
++
+ static int
+ service_update(struct service *s, struct blob_attr **tb, bool add, bool init,
+ 	       int *stdio_fds, int *notify_fd)
+@@ -211,6 +220,11 @@ service_update(struct service *s, struct
+ 	else if (init)
+ 		s->autostart = true;
+
++	if (tb[SERVICE_SET_RUNNING_HOOK])
++		s->running_hook = blobmsg_get_bool(tb[SERVICE_SET_RUNNING_HOOK]);
++	else if (init || tb[SERVICE_SET_INSTANCES])
++		s->running_hook = true;
++
+ 	if (tb[SERVICE_SET_TRIGGER]) {
+ 		free(s->trigger);
+ 		s->trigger = blob_memdup(tb[SERVICE_SET_TRIGGER]);
+@@ -244,7 +258,7 @@ service_update(struct service *s, struct
+ 	s->deleted = false;
+
+ 	if (init || tb[SERVICE_SET_INSTANCES])
+-		rc(s->name, "running");
++		service_running(s);
+
+ 	return 0;
+ }
+--- a/service/instance.c
++++ b/service/instance.c
+@@ -1309,7 +1309,7 @@ instance_exit(struct uloop_process *p, i
+ 		}
+
+ 		instance_start(in);
+-		rc(in->srv->name, "running");
++		service_running(in->srv);
+ 	}
+ }
+
+@@ -1435,7 +1435,7 @@ instance_removepid(struct service_instan
+
+ 	if (restart) {
+ 		instance_start(in);
+-		rc(in->srv->name, "running");
++		service_running(in->srv);
+ 	}
+ }
+
