@@ -384,7 +384,7 @@ static int otto_dsa_set_ageing_time(struct dsa_switch *ds, unsigned int msec)
 	if (!msec)
 		msec = jiffies_to_msecs(clock_t_to_jiffies(shortest));
 
-	return msec ? priv->l2->set_ageing_time(priv, max(msec, 1000U)) : 0;
+	return msec ? otto_l2_set_ageing_time(priv, max(msec, 1000U)) : 0;
 }
 
 /* The addresses of the switch itself are static entries of the CPU port. While a

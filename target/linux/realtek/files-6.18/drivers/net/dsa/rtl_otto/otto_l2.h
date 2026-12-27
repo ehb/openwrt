@@ -46,6 +46,8 @@ enum otto_l2_action {
 #define OTTO_L2_93XX_TRUNK(group)		(BIT(10) | (group))
 
 struct otto_l2_cfg {
+	u32 age_unit;		/* in 0.1 ms */
+	u32 age_unit_mask;
 	u8 bucket_size;
 	/* An L3 next hop can name a CAM entry by its L2 index */
 	bool cam_nexthop;
@@ -75,7 +77,6 @@ struct otto_l2_cfg {
 	void (*learning_setup)(struct otto_dsa_priv *priv);
 	int (*port_new_salrn)(int port);
 	int (*read_mcast_pmask)(int idx, u64 *portmask);
-	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
 	void (*set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
 	void (*write_mcast_pmask)(int idx, u64 portmask);
 };
@@ -86,6 +87,7 @@ extern const struct otto_l2_cfg otto_l2_930x_cfg;
 extern const struct otto_l2_cfg otto_l2_931x_cfg;
 
 void otto_l2_port_set_salrn(struct otto_dsa_priv *priv, int port, bool enable);
+int otto_l2_set_ageing_time(struct otto_dsa_priv *priv, unsigned int msec);
 void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port);
 void otto_l2_port_action_set(struct otto_dsa_priv *priv, u32 reg, int port,
 			     enum otto_l2_action action);

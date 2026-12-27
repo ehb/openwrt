@@ -114,6 +114,15 @@ void otto_l2_port_set_salrn(struct otto_dsa_priv *priv, int port, bool enable)
 			  SALRN_MODE_MASK << shift, val << shift);
 }
 
+/* The chip counts in units of its own. Round up, as 0 means that no address ages. */
+int otto_l2_set_ageing_time(struct otto_dsa_priv *priv, unsigned int msec)
+{
+	u64 units = DIV_ROUND_UP_ULL(msec * 10ULL, priv->l2->age_unit);
+	u32 mask = priv->l2->age_unit_mask;
+
+	return regmap_write_bits(priv->map, priv->l2->ctrl_1, mask, min_t(u64, units, mask));
+}
+
 /* Unknown unicast is flooded to front ports only. See
  * otto_l2_83xx_flood_setup() and the 93xx L2_UNKN_UC_FLD_PMSK setup.
  *
@@ -683,15 +692,6 @@ static int otto_l2_838x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 					val, !(val & BIT(26)), 0, 0);
 }
 
-static int otto_l2_838x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
-{
-	u32 t;
-
-	t = min_t(u64, div_u64((u64)msec * 625 + 127000, 128000), 0x7FFFFF);
-
-	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x7FFFFF, t);
-}
-
 /* Hash seed is vid (actually rvid) concatenated with the MAC address */
 static u64 otto_l2_839x_hash_seed(u64 mac, u32 vid)
 {
@@ -820,15 +820,6 @@ static int otto_l2_839x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 	return regmap_read_poll_timeout(priv->map, RTL839X_L2_TBL_FLUSH_CTRL,
 					val, !(val & BIT(28)), 0, 0);
-}
-
-static int otto_l2_839x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
-{
-	u32 t;
-
-	t = min_t(u64, div_u64((u64)msec * 5 + 2000, 3000), 0x1FFFFF);
-
-	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF, t);
 }
 
 static int otto_l2_930x_port_new_salrn(int p)
@@ -1135,16 +1126,6 @@ static int otto_l2_930x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 					val, !(val & BIT(30)), 0, 0);
 }
 
-static int otto_l2_930x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
-{
-	int t;
-
-	t = (msec / 100 + 6) / 7;
-	t = t > 0x1FFFFF ? 0x1FFFFF : t;
-
-	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
-}
-
 static int otto_l2_931x_port_new_salrn(int p)
 {
 	return RTL931X_L2_PORT_NEW_SALRN(p);
@@ -1443,16 +1424,6 @@ static void otto_l2_931x_write_mcast_pmask(int idx, u64 portmask)
 	otto_table_write(RTL9310_TBL_MC_PMSK, idx, &buf);
 }
 
-static int otto_l2_931x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
-{
-	int t;
-
-	t = (msec / 100 + 7) / 8;
-	t = t > 0x1FFFFF ? 0x1FFFFF : t;
-
-	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
-}
-
 static int otto_l2_931x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 {
 	u32 val;
@@ -1482,6 +1453,8 @@ static int otto_l2_931x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 }
 
 const struct otto_l2_cfg otto_l2_838x_cfg = {
+	.age_unit = 2048,
+	.age_unit_mask = GENMASK(22, 0),
 	.bucket_size = 4,
 	.cam_tbl = RTL8380_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL838X_L2_CTRL_1,
@@ -1505,12 +1478,13 @@ const struct otto_l2_cfg otto_l2_838x_cfg = {
 	.learning_setup = otto_l2_838x_learning_setup,
 	.port_new_salrn = otto_l2_838x_port_new_salrn,
 	.read_mcast_pmask = otto_l2_838x_read_mcast_pmask,
-	.set_ageing_time = otto_l2_838x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_838x_set_uc_lm_act,
 	.write_mcast_pmask = otto_l2_838x_write_mcast_pmask,
 };
 
 const struct otto_l2_cfg otto_l2_839x_cfg = {
+	.age_unit = 6000,
+	.age_unit_mask = GENMASK(20, 0),
 	.bucket_size = 4,
 	.cam_tbl = RTL8390_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL839X_L2_CTRL_1,
@@ -1534,12 +1508,13 @@ const struct otto_l2_cfg otto_l2_839x_cfg = {
 	.learning_setup = otto_l2_839x_learning_setup,
 	.port_new_salrn = otto_l2_839x_port_new_salrn,
 	.read_mcast_pmask = otto_l2_839x_read_mcast_pmask,
-	.set_ageing_time = otto_l2_839x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_839x_set_uc_lm_act,
 	.write_mcast_pmask = otto_l2_839x_write_mcast_pmask,
 };
 
 const struct otto_l2_cfg otto_l2_930x_cfg = {
+	.age_unit = 7000,
+	.age_unit_mask = GENMASK(20, 0),
 	.bucket_size = 8,
 	.cam_nexthop = true,
 	.cam_tbl = RTL9300_TBL_L2_CAM_UC,
@@ -1563,12 +1538,13 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 	.learning_setup = otto_l2_930x_learning_setup,
 	.port_new_salrn = otto_l2_930x_port_new_salrn,
 	.read_mcast_pmask = otto_l2_930x_read_mcast_pmask,
-	.set_ageing_time = otto_l2_930x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_930x_set_uc_lm_act,
 	.write_mcast_pmask = otto_l2_930x_write_mcast_pmask,
 };
 
 const struct otto_l2_cfg otto_l2_931x_cfg = {
+	.age_unit = 8000,
+	.age_unit_mask = GENMASK(20, 0),
 	.bucket_size = 8,
 	.cam_tbl = RTL9310_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL931X_L2_AGE_CTRL,
@@ -1592,7 +1568,6 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.learning_setup = otto_l2_931x_learning_setup,
 	.port_new_salrn = otto_l2_931x_port_new_salrn,
 	.read_mcast_pmask = otto_l2_931x_read_mcast_pmask,
-	.set_ageing_time = otto_l2_931x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_931x_set_uc_lm_act,
 	.write_mcast_pmask = otto_l2_931x_write_mcast_pmask,
 };
