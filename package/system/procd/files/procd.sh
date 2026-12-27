@@ -46,6 +46,7 @@
 
 PROCD_RELOAD_DELAY=1000
 _PROCD_SERVICE=
+PROCD_RUNNING_HOOK=
 
 procd_lock() {
 	local service_name="$initscript"
@@ -109,6 +110,7 @@ _procd_close_service() {
 		service_data
 		_procd_close_data
 	}
+	[ -n "$PROCD_RUNNING_HOOK" ] && json_add_boolean running_hook "$PROCD_RUNNING_HOOK"
 	_procd_ubus_call ${1:-set}
 }
 

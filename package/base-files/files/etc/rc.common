@@ -103,12 +103,6 @@ service_triggers() {
 	return 0
 }
 
-service_running() {
-	local instance="${1:-*}"
-
-	procd_running "${initscript##*/}" "$instance"
-}
-
 ${INIT_TRACE:+set -x}
 
 extra_command "start" "Start the service"
@@ -131,6 +125,19 @@ extra_command "enabled" "Check if service is started on boot"
 	extra_command "info" "Dump procd service info"
 
 	. $IPKG_INSTROOT/lib/functions/procd.sh
+
+	# procd runs "running" each time it has started the service, for a script that waits for that
+	if type service_running >/dev/null 2>&1; then
+		PROCD_RUNNING_HOOK=1
+	else
+		PROCD_RUNNING_HOOK=0
+		service_running() {
+			local instance="${1:-*}"
+
+			procd_running "${initscript##*/}" "$instance"
+		}
+	fi
+
 	basescript=
 	[ -L "$initscript" ] && basescript=$(readlink "$initscript")
 	rc_procd() {
