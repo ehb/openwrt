@@ -74,6 +74,7 @@
 #define RTL931X_L2_AGE_CTRL			(0xC804)
 #define RTL931X_L2_BC_FLD_PMSK			(0xC8FC)
 #define RTL931X_L2_CTRL				(0xC800)
+#define RTL931X_L2_CTRL_LUTCAM_EN		BIT(12)
 #define RTL931X_L2_CTRL_L2_STT_MV_REF		BIT(13)
 #define RTL931X_L2_GLB_STT_PORT_MV_ACT		(0xc8cc)
 #define RTL931X_L2_GLB_STT_PORT_MV_LRN		(0xC8D0)
@@ -174,7 +175,7 @@ void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 int otto_l2_table_init(struct otto_dsa_priv *priv)
 {
 	int hash_rows = otto_table_rows(priv->l2->uc_tbl);
-	int cam_rows = otto_table_rows(priv->l2->cam_tbl);
+	int cam_rows = priv->l2->read_cam ? otto_table_rows(priv->l2->cam_tbl) : 0;
 
 	if (hash_rows < 0)
 		return hash_rows;
@@ -1613,29 +1614,6 @@ static u64 otto_l2_931x_read_entry_using_hash(struct otto_dsa_priv *priv,
 	return priv->l2->hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
-static u64 otto_l2_931x_read_cam(struct otto_dsa_priv *priv,
-				 int idx, struct otto_l2_entry *e)
-{
-	u32 r[4];
-
-	otto_table_read(priv->l2->cam_tbl, idx, &r);
-	otto_l2_931x_fill_entry(r, e);
-	if (!e->valid)
-		return 0;
-
-	return priv->l2->hash_seed(ether_addr_to_u64(e->mac), e->rvid);
-}
-
-static void otto_l2_931x_write_cam(struct otto_dsa_priv *priv,
-				   int idx, struct otto_l2_entry *e)
-{
-	u32 r[4];
-
-	otto_l2_931x_fill_row(r, e);
-
-	otto_table_write(priv->l2->cam_tbl, idx, &r);
-}
-
 static void otto_l2_931x_write_entry_using_hash(struct otto_dsa_priv *priv,
 						u32 hash, u32 pos, struct otto_l2_entry *e)
 {
@@ -1668,6 +1646,9 @@ static void otto_l2_931x_write_entry_using_hash(struct otto_dsa_priv *priv,
 
 static void otto_l2_931x_learning_setup(struct otto_dsa_priv *priv)
 {
+	/* The vendor SDK keeps L2 entries out of the CAM on this family */
+	regmap_clear_bits(priv->map, RTL931X_L2_CTRL, RTL931X_L2_CTRL_LUTCAM_EN);
+
 	/* Use per-port and per-trunk static move actions instead of the global one. */
 	regmap_set_bits(priv->map, RTL931X_L2_CTRL, RTL931X_L2_CTRL_L2_STT_MV_REF);
 
@@ -1922,7 +1903,6 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 
 const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.bucket_size = 8,
-	.cam_tbl = RTL9310_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL931X_L2_AGE_CTRL,
 	.port_action_bits = 3,
 	.port_aging_out = RTL931X_L2_PORT_AGE_CTRL,
@@ -1940,12 +1920,10 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.hash_seed = otto_l2_931x_hash_seed,
 	.learning_setup = otto_l2_931x_learning_setup,
 	.port_new_salrn = otto_l2_931x_port_new_salrn,
-	.read_cam = otto_l2_931x_read_cam,
 	.read_entry_using_hash = otto_l2_931x_read_entry_using_hash,
 	.read_mcast_pmask = otto_l2_931x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_931x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_931x_set_uc_lm_act,
-	.write_cam = otto_l2_931x_write_cam,
 	.write_entry_using_hash = otto_l2_931x_write_entry_using_hash,
 	.write_mcast_pmask = otto_l2_931x_write_mcast_pmask,
 };

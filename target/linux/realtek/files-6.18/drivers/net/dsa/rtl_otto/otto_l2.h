@@ -67,6 +67,7 @@ struct otto_l2_cfg {
 	u64 (*hash_seed)(u64 mac, u32 vid);
 	void (*learning_setup)(struct otto_dsa_priv *priv);
 	int (*port_new_salrn)(int port);
+	/* Not set if the switch does not look L2 entries up in the CAM */
 	u64 (*read_cam)(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
 	u64 (*read_entry_using_hash)(struct otto_dsa_priv *priv,
 				     u32 hash, u32 pos, struct otto_l2_entry *e);
