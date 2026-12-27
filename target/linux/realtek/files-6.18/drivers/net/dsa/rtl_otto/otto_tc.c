@@ -2728,12 +2728,20 @@ static int otto_tc_storm_bcast_add(struct otto_dsa_priv *priv, int port,
 					   "the police action is shared with another port");
 			return -EBUSY;
 		}
+
+		if (other->storm_bcast && priv->storm->shared_burst &&
+		    other->storm_bcast_burst != burst) {
+			NL_SET_ERR_MSG_MOD(cls->common.extack,
+					   "all ports share one burst, another port has another");
+			return -EBUSY;
+		}
 	}
 
 	err = priv->storm->bcast_set(priv, port, rate, burst);
 	if (!err) {
 		p->storm_bcast = cls->cookie;
 		p->storm_bcast_police = act->hw_index;
+		p->storm_bcast_burst = burst;
 	}
 
 	return err;

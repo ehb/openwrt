@@ -7,6 +7,19 @@
 #include "otto_dsa.h"
 #include "otto_storm.h"
 
+#define RTL838X_STORM_CTRL_CTRL			0x4700
+#define RTL83XX_STORM_CTRL_CTRL_MODE_BYTES	  BIT(5)
+#define RTL83XX_STORM_CTRL_CTRL_ADMIT		  GENMASK(4, 0)
+#define RTL838X_STORM_CTRL_LB_TICK_TKN_CTRL	0x4704
+#define RTL83XX_STORM_CTRL_LB_TICK_TKN_CTRL_TICK  GENMASK(19, 10)
+#define RTL83XX_STORM_CTRL_LB_TICK_TKN_CTRL_TKN	  GENMASK(9, 0)
+#define RTL838X_STORM_CTRL_PORT_BC(port)	(0x4800 + (port) * 4)
+#define RTL838X_STORM_CTRL_PORT_BC_RATE		  GENMASK(17, 0)
+#define RTL838X_STORM_CTRL_BURST		0x4874
+#define RTL838X_STORM_CTRL_BURST_BC_PPS		  GENMASK(15, 0)	/* in the second word */
+#define RTL838X_STORM_CTRL_LB_CTRL(port)	(0x4884 + (port) * 4)
+#define RTL838X_STORM_CTRL_LB_CTRL_BC_LB_EN	  BIT(0)
+
 #define RTL930X_STORM_LB_PPS_CTRL		0x8a68
 #define RTL930X_STORM_PORT_BC_CTRL		0x8c50
 #define RTL930X_STORM_PORT_BC_LB_RST		0x8d38
@@ -35,6 +48,59 @@
 #define RTL93XX_STORM_CTRL_BURST		  GENMASK(15, 0)
 
 #define RTL93XX_STORM_PORT_MASK(base, port)	  ((base) + (port) / 32 * 4)
+
+static void otto_storm_83xx_init(struct otto_dsa_priv *priv, u32 ctrl, u32 pps_ctrl, u32 tick)
+{
+	/* Count frames, and let none pass by the limiters, such as ARP requests */
+	regmap_clear_bits(priv->map, ctrl,
+			  RTL83XX_STORM_CTRL_CTRL_MODE_BYTES | RTL83XX_STORM_CTRL_CTRL_ADMIT);
+	regmap_write(priv->map, pps_ctrl,
+		     FIELD_PREP(RTL83XX_STORM_CTRL_LB_TICK_TKN_CTRL_TICK, tick) |
+		     FIELD_PREP(RTL83XX_STORM_CTRL_LB_TICK_TKN_CTRL_TKN, 1));
+}
+
+static void otto_storm_838x_init(struct otto_dsa_priv *priv)
+{
+	struct dsa_port *dp;
+
+	/* The tick the chip has after a reset */
+	otto_storm_83xx_init(priv, RTL838X_STORM_CTRL_CTRL,
+			     RTL838X_STORM_CTRL_LB_TICK_TKN_CTRL, 433);
+
+	dsa_switch_for_each_user_port(dp, priv->ds)
+		regmap_write(priv->map, RTL838X_STORM_CTRL_LB_CTRL(dp->index), 0);
+}
+
+static int otto_storm_838x_bcast_set(struct otto_dsa_priv *priv, int port, u32 rate, u32 burst)
+{
+	int err;
+
+	if (!rate)
+		return regmap_clear_bits(priv->map, RTL838X_STORM_CTRL_LB_CTRL(port),
+					 RTL838X_STORM_CTRL_LB_CTRL_BC_LB_EN);
+
+	err = regmap_update_bits(priv->map, RTL838X_STORM_CTRL_BURST + 4,
+				 RTL838X_STORM_CTRL_BURST_BC_PPS,
+				 FIELD_PREP(RTL838X_STORM_CTRL_BURST_BC_PPS, burst));
+	if (!err)
+		err = regmap_write(priv->map, RTL838X_STORM_CTRL_PORT_BC(port),
+				   FIELD_PREP(RTL838X_STORM_CTRL_PORT_BC_RATE, rate));
+	if (!err)
+		err = regmap_set_bits(priv->map, RTL838X_STORM_CTRL_LB_CTRL(port),
+				      RTL838X_STORM_CTRL_LB_CTRL_BC_LB_EN);
+
+	return err;
+}
+
+const struct otto_storm_cfg otto_storm_838x_cfg = {
+	.max_burst = RTL838X_STORM_CTRL_BURST_BC_PPS,
+	.max_rate = RTL838X_STORM_CTRL_PORT_BC_RATE - 1,	/* all ones: no limit */
+	.milli_pkts = 1000,
+	.shared_burst = true,
+
+	.bcast_set = otto_storm_838x_bcast_set,
+	.init = otto_storm_838x_init,
+};
 
 static void otto_storm_93xx_init(struct otto_dsa_priv *priv, u32 tick)
 {

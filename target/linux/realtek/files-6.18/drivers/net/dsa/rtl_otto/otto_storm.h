@@ -12,6 +12,7 @@ struct otto_storm_cfg {
 	u32 max_burst;
 	u32 max_rate;
 	u32 milli_pkts;
+	bool shared_burst;	/* one burst for all ports */
 	u32 port_bc_ctrl;
 	u32 port_bc_lb_rst;
 	u32 port_ctrl;
@@ -22,6 +23,7 @@ struct otto_storm_cfg {
 	void (*init)(struct otto_dsa_priv *priv);
 };
 
+extern const struct otto_storm_cfg otto_storm_838x_cfg;
 extern const struct otto_storm_cfg otto_storm_930x_cfg;
 extern const struct otto_storm_cfg otto_storm_931x_cfg;
 

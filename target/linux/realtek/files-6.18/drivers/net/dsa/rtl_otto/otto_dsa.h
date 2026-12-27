@@ -128,6 +128,7 @@ struct otto_dsa_port {
 	unsigned long rate_police_ingress;
 	unsigned long storm_bcast;
 	u32 storm_bcast_police;
+	u32 storm_bcast_burst;
 	unsigned long sample_cookie;
 	struct psample_group __rcu *sample_group;
 	u32 sample_rate;
