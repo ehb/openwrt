@@ -20,7 +20,6 @@
 #define RTL838X_L2_FLD_PMSK			(0x3288)
 #define RTL838X_L2_LRN_CONSTRT			(0x329C)
 #define RTL838X_L2_LRN_CONSTRT_EN		(0x3368)
-#define RTL838X_L2_PORT_AGING_OUT		(0x3358)
 #define RTL838X_L2_PORT_LM_ACT(p)		(0x3208 + ((p) << 2))
 #define RTL838X_L2_PORT_LRN_CONSTRT		(0x32A0)
 #define RTL838X_L2_PORT_MV_ACT			(0x335c)
@@ -41,7 +40,6 @@
 #define RTL839X_L2_CTRL_1			(0x3804)
 #define RTL839X_L2_FLD_PMSK			(0x38EC)
 #define RTL839X_L2_LRN_CONSTRT			(0x3910)
-#define RTL839X_L2_PORT_AGING_OUT		(0x3b74)
 #define RTL839X_L2_PORT_LM_ACT(p)		(0x3808 + ((p) << 2))
 #define RTL839X_L2_PORT_LRN_CONSTRT		(0x3914)
 #define RTL839X_L2_PORT_MV_ACT			(0x3b80)
@@ -64,7 +62,6 @@
 #define RTL930X_L2_GLB_STT_PORT_MV_LRN		(0x9048)
 #define RTL930X_L2_LRN_CONSTRT_CTRL		(0x909c)
 #define RTL930X_L2_LRN_PORT_CONSTRT_CTRL	(0x90A4)
-#define RTL930X_L2_PORT_AGE_CTRL		(0x8FE0)
 #define RTL930X_L2_PORT_MV_ACT			(0x9000)
 #define RTL930X_L2_PORT_NEW_SA_FWD		(0x8FF4)
 #define RTL930X_L2_PORT_SALRN(p)		(0x8FEC + (((p >> 4) << 2)))
@@ -85,7 +82,6 @@
 #define RTL931X_L2_GLB_STT_PORT_MV_LRN		(0xC8D0)
 #define RTL931X_L2_LRN_CONSTRT_CTRL		(0xC964)
 #define RTL931X_L2_LRN_PORT_CONSTRT_CTRL	(0xC96C)
-#define RTL931X_L2_PORT_AGE_CTRL		(0xc808)
 #define RTL931X_L2_PORT_MV_ACT			(0xc848)
 #define RTL931X_L2_PORT_NEW_SALRN(p)		(0xC820 + (((p >> 4) << 2)))
 #define RTL931X_L2_PORT_NEW_SA_FWD		(0xC830)
@@ -116,35 +112,6 @@ void otto_l2_port_set_salrn(struct otto_dsa_priv *priv, int port, bool enable)
 
 	regmap_write_bits(priv->map, priv->l2->port_new_salrn(port),
 			  SALRN_MODE_MASK << shift, val << shift);
-}
-
-int otto_l2_get_ageing_time(struct otto_dsa_priv *priv)
-{
-	u32 val, aging;
-	int t, err;
-
-	err = regmap_read(priv->map, priv->l2->ctrl_1, &val);
-	if (err)
-		return err;
-	t = val;
-
-	/* RTL838x uses a high-resolution 23-bit AGE_UNIT where one unit is
-	 * 204.8 ms. RTL839x and RTL93xx use a 21-bit AGE_UNIT where one unit
-	 * is 600 ms. An AGE_UNIT value of 0 disables dynamic address aging.
-	 */
-	if (priv->l2->high_res_age) {
-		t &= GENMASK(22, 0);
-		t = t * 128 / 625;
-	} else {
-		t &= GENMASK(20, 0);
-		t = t * 3 / 5;
-	}
-
-	pr_debug("L2 AGING time: %d sec\n", t);
-	if (!regmap_read(priv->map, priv->l2->port_aging_out, &aging))
-		pr_debug("Dynamic aging for ports: %x\n", aging);
-
-	return t;
 }
 
 /* Unknown unicast is flooded to front ports only. See
@@ -718,26 +685,11 @@ static int otto_l2_838x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 static int otto_l2_838x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
 {
-	u32 val, aging, t;
-	int err;
-
-	err = regmap_read(priv->map, priv->l2->ctrl_1, &val);
-	if (err)
-		return err;
-	t = val;
-
-	t &= 0x7FFFFF;
-	t = t * 128 / 625; /* Aging time in seconds. 0: L2 aging disabled */
-	pr_debug("L2 AGING time: %u sec\n", t);
+	u32 t;
 
 	t = min_t(u64, div_u64((u64)msec * 625 + 127000, 128000), 0x7FFFFF);
-	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x7FFFFF, t);
-	if (err)
-		return err;
-	if (!regmap_read(priv->map, priv->l2->port_aging_out, &aging))
-		pr_debug("Dynamic aging for ports: %x\n", aging);
 
-	return 0;
+	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x7FFFFF, t);
 }
 
 /* Hash seed is vid (actually rvid) concatenated with the MAC address */
@@ -872,26 +824,11 @@ static int otto_l2_839x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 static int otto_l2_839x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
 {
-	u32 val, aging, t;
-	int err;
-
-	err = regmap_read(priv->map, priv->l2->ctrl_1, &val);
-	if (err)
-		return err;
-	t = val;
-
-	t &= 0x1FFFFF;
-	t = t * 3 / 5; /* Aging time in seconds. 0: L2 aging disabled */
-	pr_debug("L2 AGING time: %u sec\n", t);
+	u32 t;
 
 	t = min_t(u64, div_u64((u64)msec * 5 + 2000, 3000), 0x1FFFFF);
-	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF, t);
-	if (err)
-		return err;
-	if (!regmap_read(priv->map, priv->l2->port_aging_out, &aging))
-		pr_debug("Dynamic aging for ports: %x\n", aging);
 
-	return 0;
+	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF, t);
 }
 
 static int otto_l2_930x_port_new_salrn(int p)
@@ -1200,27 +1137,12 @@ static int otto_l2_930x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
 
 static int otto_l2_930x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
 {
-	u32 val, aging;
-	int t, err;
-
-	err = regmap_read(priv->map, priv->l2->ctrl_1, &val);
-	if (err)
-		return err;
-	t = val;
-
-	t &= 0x1FFFFF;
-	t = (t * 7) / 10;
-	pr_debug("L2 AGING time: %d sec\n", t);
+	int t;
 
 	t = (msec / 100 + 6) / 7;
 	t = t > 0x1FFFFF ? 0x1FFFFF : t;
-	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
-	if (err)
-		return err;
-	if (!regmap_read(priv->map, priv->l2->port_aging_out, &aging))
-		pr_debug("Dynamic aging for ports: %x\n", aging);
 
-	return 0;
+	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
 }
 
 static int otto_l2_931x_port_new_salrn(int p)
@@ -1523,27 +1445,12 @@ static void otto_l2_931x_write_mcast_pmask(int idx, u64 portmask)
 
 static int otto_l2_931x_set_ageing_time(struct otto_dsa_priv *priv, unsigned long msec)
 {
-	u32 val, aging;
-	int t, err;
-
-	err = regmap_read(priv->map, priv->l2->ctrl_1, &val);
-	if (err)
-		return err;
-	t = val;
-
-	t &= 0x1FFFFF;
-	t = (t * 8) / 10;
-	pr_debug("L2 AGING time: %d sec\n", t);
+	int t;
 
 	t = (msec / 100 + 7) / 8;
 	t = t > 0x1FFFFF ? 0x1FFFFF : t;
-	err = regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
-	if (err)
-		return err;
-	if (!regmap_read(priv->map, priv->l2->port_aging_out, &aging))
-		pr_debug("Dynamic aging for ports: %x\n", aging);
 
-	return 0;
+	return regmap_write_bits(priv->map, priv->l2->ctrl_1, 0x1FFFFF | t, t);
 }
 
 static int otto_l2_931x_fast_age(struct otto_dsa_priv *priv, int port, int vid)
@@ -1579,9 +1486,7 @@ const struct otto_l2_cfg otto_l2_838x_cfg = {
 	.cam_tbl = RTL8380_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL838X_L2_CTRL_1,
 	.entry_words = 3,
-	.high_res_age = true,
 	.port_action_bits = 2,
-	.port_aging_out = RTL838X_L2_PORT_AGING_OUT,
 	.port_mv_act = RTL838X_L2_PORT_MV_ACT,
 	.port_new_sa_fwd = RTL838X_L2_PORT_NEW_SA_FWD,
 	.port_static_mv_act = RTL838X_L2_PORT_STATIC_MV_ACT,
@@ -1611,7 +1516,6 @@ const struct otto_l2_cfg otto_l2_839x_cfg = {
 	.ctrl_1 = RTL839X_L2_CTRL_1,
 	.entry_words = 3,
 	.port_action_bits = 2,
-	.port_aging_out = RTL839X_L2_PORT_AGING_OUT,
 	.port_mv_act = RTL839X_L2_PORT_MV_ACT,
 	.port_new_sa_fwd = RTL839X_L2_PORT_NEW_SA_FWD,
 	.port_static_mv_act = RTL839X_L2_PORT_STATIC_MV_ACT,
@@ -1642,7 +1546,6 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 	.ctrl_1 = RTL930X_L2_AGE_CTRL,
 	.entry_words = 3,
 	.port_action_bits = 3,
-	.port_aging_out = RTL930X_L2_PORT_AGE_CTRL,
 	.port_mv_act = RTL930X_L2_PORT_MV_ACT,
 	.port_new_sa_fwd = RTL930X_L2_PORT_NEW_SA_FWD,
 	.port_static_mv_act = RTL930X_L2_PORT_STATIC_MV_ACT,
@@ -1671,7 +1574,6 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.ctrl_1 = RTL931X_L2_AGE_CTRL,
 	.entry_words = 4,
 	.port_action_bits = 3,
-	.port_aging_out = RTL931X_L2_PORT_AGE_CTRL,
 	.port_mv_act = RTL931X_L2_PORT_MV_ACT,
 	.port_new_sa_fwd = RTL931X_L2_PORT_NEW_SA_FWD,
 	.port_static_mv_act = RTL931X_L2_PORT_STATIC_MV_ACT,

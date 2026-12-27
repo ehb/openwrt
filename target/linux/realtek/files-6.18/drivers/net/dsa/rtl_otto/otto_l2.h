@@ -52,9 +52,7 @@ struct otto_l2_cfg {
 	enum otto_table_id cam_tbl;
 	int ctrl_1;
 	u8 entry_words;
-	bool high_res_age;
 	u32 port_action_bits;	/* Bits per port in SA and move action registers */
-	u32 port_aging_out;
 	u32 port_mv_act;
 	u32 port_new_sa_fwd;
 	u32 port_static_mv_act;
@@ -87,8 +85,6 @@ extern const struct otto_l2_cfg otto_l2_839x_cfg;
 extern const struct otto_l2_cfg otto_l2_930x_cfg;
 extern const struct otto_l2_cfg otto_l2_931x_cfg;
 
-/* Returns the L2 ageing time in seconds. */
-int otto_l2_get_ageing_time(struct otto_dsa_priv *priv);
 void otto_l2_port_set_salrn(struct otto_dsa_priv *priv, int port, bool enable);
 void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port);
 void otto_l2_port_action_set(struct otto_dsa_priv *priv, u32 reg, int port,

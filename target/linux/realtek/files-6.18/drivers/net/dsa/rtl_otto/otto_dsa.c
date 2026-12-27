@@ -1303,8 +1303,6 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	if (priv->r->imr_glb)
 		regmap_write(priv->map, priv->r->imr_glb, 1);
 
-	otto_l2_get_ageing_time(priv);
-
 	otto_qos_init(priv);
 
 	/* Clear all destination ports for mirror groups */
