@@ -40,9 +40,9 @@
  * the hardware would otherwise drop. Policy rules under which the kernel's
  * lookup for a forwarded packet is not local, then main, turn the forwarding
  * entries of that family into traps until those rules are gone, and so do
- * forwarding sysctls under which the kernel would not forward a packet that
+ * forwarding sysctls under which the kernel would not forward every packet that
  * came in through the switch (net.ipv4.ip_forward and the per-device IPv4
- * forwarding, net.ipv6.conf.all.forwarding, force_forwarding and
+ * forwarding, rp_filter, net.ipv6.conf.all.forwarding, force_forwarding and
  * disable_ipv6). An event the driver could not take, for want of memory, has
  * the routes flushed and the FIB replayed.
  *
@@ -2818,6 +2818,8 @@ static void otto_l3_sysctl_set(struct otto_l3_ctrl *ctrl, int family, struct net
 
 /* The kernel forwards an IPv4 packet only if the device it came in on has an
  * in_device with forwarding on (net.ipv4.ip_forward sets it on all of them).
+ * With rp_filter on, it also checks the source of a packet against its
+ * routes, and a route in the switch does not.
  * It drops any IPv6 packet from a device without an inet6_dev or with IPv6
  * disabled, and forwards one only if net.ipv6.conf.all.forwarding is on, or
  * force_forwarding on the device it came in on. The switch's rules cannot
@@ -2848,6 +2850,9 @@ static void otto_l3_sysctl_check(struct otto_l3_ctrl *ctrl)
 		} else if (!v4_dev && !IN_DEV_FORWARD(in_dev)) {
 			v4_dev = dev;
 			v4_why = "has forwarding 0";
+		} else if (!v4_dev && IN_DEV_RPFILTER(in_dev)) {
+			v4_dev = dev;
+			v4_why = "has rp_filter on";
 		}
 #if IS_REACHABLE(CONFIG_IPV6)
 		if (!v6_dev) {
