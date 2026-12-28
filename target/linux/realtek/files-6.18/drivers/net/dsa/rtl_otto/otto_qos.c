@@ -243,17 +243,6 @@ int otto_qos_839x_set_egress_rate(struct otto_dsa_priv *priv, int port, u32 rate
 	return old_rate;
 }
 
-static void otto_qos_838x_setup_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
-{
-	u32 v = 0, old = 0;
-
-	regmap_read(priv->map, RTL838X_QM_INTPRI2QID_CTRL, &old);
-	pr_info("Current Intprio2queue setting: %08x\n", old);
-	for (int i = 0; i < MAX_PRIOS; i++)
-		v |= i << (min_queues[i] * 3);
-	regmap_write(priv->map, RTL838X_QM_INTPRI2QID_CTRL, v);
-}
-
 static void otto_qos_839x_setup_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
 {
 	u32 old = 0;
@@ -267,28 +256,21 @@ static void otto_qos_839x_setup_prio2queue_matrix(struct otto_dsa_priv *priv, in
 	}
 }
 
-/* Sets the CPU queue depending on the internal priority of a packet */
-static void otto_qos_83xx_setup_prio2queue_cpu_matrix(struct otto_dsa_priv *priv, int reg)
+/* Give each internal priority the queue of the same number */
+static void otto_qos_set_prio2queue(struct otto_dsa_priv *priv, int reg)
 {
-	u32 v = 0, old = 0;
+	u32 v = 0;
 
-	regmap_read(priv->map, reg, &old);
-	pr_info("QM_PKT2CPU_INTPRI_MAP: %08x\n", old);
 	for (int i = 0; i < MAX_PRIOS; i++)
-		v |= otto_qos_max_available_queue[i] << (i * 3);
-	regmap_write(priv->map, reg, v);
-}
+		v |= i << (i * 3);
 
-static void otto_qos_838x_setup_default_prio2queue(struct otto_dsa_priv *priv)
-{
-	otto_qos_838x_setup_prio2queue_matrix(priv, otto_qos_max_available_queue);
-	otto_qos_83xx_setup_prio2queue_cpu_matrix(priv, RTL838X_QM_PKT2CPU_INTPRI_MAP);
+	regmap_write(priv->map, reg, v);
 }
 
 static void otto_qos_839x_setup_default_prio2queue(struct otto_dsa_priv *priv)
 {
 	otto_qos_839x_setup_prio2queue_matrix(priv, otto_qos_max_available_queue);
-	otto_qos_83xx_setup_prio2queue_cpu_matrix(priv, RTL839X_QM_PKT2CPU_INTPRI_MAP);
+	otto_qos_set_prio2queue(priv, RTL839X_QM_PKT2CPU_INTPRI_MAP);
 }
 
 /* Sets the output queue assigned to a port, the port can be the CPU-port */
@@ -492,7 +474,8 @@ static void otto_qos_838x_init(struct otto_dsa_priv *priv)
 	pr_info("Setting up RTL838X QoS\n");
 	regmap_read(priv->map, RTL838X_PRI_SEL_TBL_CTRL(0), &v);
 	pr_info("RTL838X_PRI_SEL_TBL_CTRL(i): %08x\n", v);
-	otto_qos_838x_setup_default_prio2queue(priv);
+	otto_qos_set_prio2queue(priv, RTL838X_QM_INTPRI2QID_CTRL);
+	otto_qos_set_prio2queue(priv, RTL838X_QM_PKT2CPU_INTPRI_MAP);
 
 	/* Enable inner (bit 12) and outer (bit 13) priority remapping from DSCP */
 	regmap_write_bits(priv->map, RTL838X_PRI_DSCP_INVLD_CTRL0,
@@ -625,16 +608,6 @@ static u32 otto_qos_93xx_trust_weights(const struct otto_qos_trust *trust)
 		     FIELD_PREP(RTL93XX_PRI_SEL_TBL_CTRL_OTAG_MASK, 7);
 
 	return v;
-}
-
-static void otto_qos_930x_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
-{
-	u32 v = 0;
-
-	for (int i = 0; i < MAX_PRIOS; i++)
-		v |= i << (min_queues[i] * 3);
-
-	regmap_write(priv->map, RTL930X_QM_INTPRI2QID_CTRL, v);
 }
 
 static void otto_qos_930x_queue_sched_set(struct otto_dsa_priv *priv, int port, int queue,
@@ -854,7 +827,7 @@ static int otto_qos_930x_red_set(struct otto_dsa_priv *priv, int port,
 
 static void otto_qos_930x_init(struct otto_dsa_priv *priv)
 {
-	otto_qos_930x_prio2queue_matrix(priv, otto_qos_max_available_queue);
+	otto_qos_set_prio2queue(priv, RTL930X_QM_INTPRI2QID_CTRL);
 	otto_qos_remap_pcp(priv, RTL930X_PRI_SEL_REMAP_IPRI_CFI0, 4);
 
 	/* configure priority weights */
@@ -876,16 +849,6 @@ const struct otto_qos_cfg otto_qos_930x_cfg = {
 	.queue_sched_set = otto_qos_930x_queue_sched_set,
 	.red_set = otto_qos_930x_red_set,
 };
-
-static void otto_qos_931x_prio2queue_matrix(struct otto_dsa_priv *priv, int *min_queues)
-{
-	u32 v = 0;
-
-	for (int i = 0; i < MAX_PRIOS; i++)
-		v |= i << (min_queues[i] * 3);
-
-	regmap_write(priv->map, RTL931X_QM_INTPRI2QID_CTRL, v);
-}
 
 static void otto_qos_931x_queue_sched_set(struct otto_dsa_priv *priv, int port, int queue,
 					  u32 weight, bool strict)
@@ -961,7 +924,7 @@ static int otto_qos_931x_red_set(struct otto_dsa_priv *priv, int port,
 
 static void otto_qos_931x_init(struct otto_dsa_priv *priv)
 {
-	otto_qos_931x_prio2queue_matrix(priv, otto_qos_max_available_queue);
+	otto_qos_set_prio2queue(priv, RTL931X_QM_INTPRI2QID_CTRL);
 	otto_qos_remap_pcp(priv, RTL931X_PRI_SEL_REMAP_IPRI_CFI0, 4);
 
 	/* configure priority weights */
