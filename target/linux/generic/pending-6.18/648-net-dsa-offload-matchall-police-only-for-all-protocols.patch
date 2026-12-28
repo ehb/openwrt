@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ehb beh <github@couchlock.de>
+Subject: [PATCH] net: dsa: offload matchall police only for all protocols
+
+  tc filter add dev lan1 ingress protocol ip matchall skip_sw \
+          action police rate 2mbit burst 16k conform-exceed drop/ok
+
+is to limit IPv4 only, but the policer of a port counts all its frames. So
+ARP, IPv6 and everything else are limited as well, and share the rate with
+IPv4. The driver cannot refuse the filter, as port_policer_add() does not
+tell it the protocol. For mirroring DSA checks this already; do it for all
+matchall filters.
+
+A filter for one protocol, "protocol 802.1Q" included, is refused with
+skip_sw now. Without skip_sw it stays in software, where it sees only the
+frames that reach the CPU.
+
+Tested with the filter above on a D-Link DGS-1210-10P (RTL8380M) with the
+6.18 kernel of OpenWrt and its DSA driver, which is not in the tree: the
+sender offers 17 Mbit/s, and frames that are not IPv4 arrive with
+2.0 Mbit/s. With this patch the filter is refused. Tested on net in User
+Mode Linux, where dsa_loop was given a port_policer_add() that takes every
+rule: with this patch it is not called for the filter above, and without
+skip_sw the filter is not in_hw. Not tested on hardware with a driver from
+the tree. No selftests were run.
+
+Fixes: 342971766c17 ("net: dsa: add port policers")
+---
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -1396,12 +1396,6 @@ dsa_user_add_cls_matchall_mirred(struct net_device *dev,
+ 	struct dsa_port *to_dp;
+ 	int err;
+ 
+-	if (cls->common.protocol != htons(ETH_P_ALL)) {
+-		NL_SET_ERR_MSG_MOD(extack,
+-				   "Can only offload \"protocol all\" matchall filter");
+-		return -EOPNOTSUPP;
+-	}
+-
+ 	if (!ds->ops->port_mirror_add) {
+ 		NL_SET_ERR_MSG_MOD(extack,
+ 				   "Switch does not support mirroring operation");
+@@ -1534,6 +1528,12 @@ static int dsa_user_add_cls_matchall(struct net_device *dev,
+ 	const struct flow_action *action = &cls->rule->action;
+ 	struct netlink_ext_ack *extack = cls->common.extack;
+ 
++	if (cls->common.protocol != htons(ETH_P_ALL)) {
++		NL_SET_ERR_MSG_MOD(extack,
++				   "Can only offload \"protocol all\" matchall filter");
++		return -EOPNOTSUPP;
++	}
++
+ 	if (!flow_offload_has_one_action(action)) {
+ 		NL_SET_ERR_MSG_MOD(extack,
+ 				   "Cannot offload matchall filter with more than one action");
