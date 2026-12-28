@@ -290,7 +290,11 @@ static void rteth_83xx_set_hol(struct rteth_ctrl *ctrl)
 
 static void rteth_838x_hw_reset(struct rteth_ctrl *ctrl)
 {
-	rteth_nic_reset(ctrl, 0xc);
+	/*
+	 * Leave the queues alone (SW_Q_RST). The SerDes may still be off here, and a port whose
+	 * queues are reset without a running SerDes does not send any more.
+	 */
+	rteth_nic_reset(ctrl, 0x8);
 }
 
 static void rteth_839x_hw_reset(struct rteth_ctrl *ctrl)
