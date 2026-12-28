@@ -164,7 +164,6 @@ struct rtpcs_serdes {
 	enum rtpcs_sds_attachment attachment;
 	u8 id;
 	u8 num_of_links;
-	bool first_start;
 	struct delayed_work cali_work;
 	enum rtpcs_rx_phase rx_phase;
 	u8 rxcal_tries;

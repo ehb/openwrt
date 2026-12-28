@@ -789,8 +789,6 @@ static int rtpcs_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
 					return ret;
 			}
 
-			sds->first_start = false;
-
 			dev_info(ctrl->dev, "SerDes %u configured for %s mode\n",
 				 sds->id, phy_modes(interface));
 		}
@@ -1015,7 +1013,6 @@ static int rtpcs_probe(struct platform_device *pdev)
 
 		sds->ctrl = ctrl;
 		sds->attachment = RTPCS_SDS_ATTACH_PHY;
-		sds->first_start = true;
 		sds->id = i;
 		sds->ops = ctrl->cfg->sds_ops;
 		for (int j = 0; j < RTPCS_MAX_LINKS_PER_SDS; j++)

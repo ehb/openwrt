@@ -314,20 +314,7 @@ static int rtpcs_838x_sds_post_config(struct rtpcs_serdes *sds, enum rtpcs_sds_m
 	if (hw_mode == RTPCS_SDS_MODE_QSGMII)
 		rtpcs_sds_arm_linkmon(sds);
 
-	/*
-	 * Run a switch queue reset after the first start of a SerDes. This recovers ports that
-	 * were already connected during boot and will not pass traffic. Sometimes the bug can
-	 * be seen in registers INGR_DBG_REG0-INGR_DBG_REG2 but this is quite erratic. The SDK
-	 * seems to have no issues because it starts all SerDes then PHYs and runs a queue reset
-	 * finally during NIC start.
-	 *
-	 * Of course this is totally wrong here and should be part of the DSA driver. But
-	 * implementing it over there requires more tricks than this (e.g. delayed work).
-	 */
-	if (!sds->first_start)
-		return 0;
-
-	return regmap_write(sds->ctrl->map, RTPCS_838X_RST_GLB_CTRL_0, 0x4);
+	return 0;
 }
 
 /* RTL839X */
