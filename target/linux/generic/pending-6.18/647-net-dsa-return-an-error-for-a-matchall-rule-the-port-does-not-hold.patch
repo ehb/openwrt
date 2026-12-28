@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ehb beh <github@couchlock.de>
+Subject: [PATCH] net: dsa: return an error for a matchall rule the port does not hold
+
+When a port leaves a tc block that it shares with other ports, tc asks it
+to delete every rule of the block, and takes one off in_hw_count if the
+callback returns 0. The port need not hold them all: a rule without skip_sw
+stays in the block when the driver of one port refuses it. DSA returns 0
+for such a rule as well. With a driver that takes the rule on lan2 and
+refuses it on lan3
+
+  tc qdisc add dev lan3 ingress_block 7 clsact
+  tc qdisc add dev lan2 ingress_block 7 clsact
+  tc filter add block 7 protocol all matchall \
+          action mirred egress mirror dev lan4
+  tc qdisc del dev lan3 clsact
+
+tc does not show the rule as in_hw any more, while lan2 goes on mirroring
+in hardware. Return -ENOENT, as sparx5 does. When a rule is deleted for
+good, tc ignores what the callback returns.
+
+Tested on net in User Mode Linux with mirred and police. dsa_loop was given
+tc callbacks for that, which refuse all rules on lan3: without this patch
+in_hw is gone after the commands above, with it the rule stays in_hw. Not
+tested on hardware. No selftests were run.
+
+Fixes: 0efd1b3a13bf ("net: sched: cls_matchall: implement offload tcf_proto_op")
+---
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -1557,8 +1557,8 @@ static int dsa_user_add_cls_matchall(struct net_device *dev,
+ 	return -EOPNOTSUPP;
+ }
+ 
+-static void dsa_user_del_cls_matchall(struct net_device *dev,
+-				      struct tc_cls_matchall_offload *cls)
++static int dsa_user_del_cls_matchall(struct net_device *dev,
++				     struct tc_cls_matchall_offload *cls)
+ {
+ 	struct dsa_port *dp = dsa_user_to_port(dev);
+ 	struct dsa_mall_tc_entry *mall_tc_entry;
+@@ -1566,7 +1566,7 @@ static void dsa_user_del_cls_matchall(struct net_device *dev,
+ 
+ 	mall_tc_entry = dsa_user_mall_tc_entry_find(dev, cls->cookie);
+ 	if (!mall_tc_entry)
+-		return;
++		return -ENOENT;
+ 
+ 	list_del(&mall_tc_entry->list);
+ 
+@@ -1585,6 +1585,8 @@ static void dsa_user_del_cls_matchall(struct net_device *dev,
+ 	}
+ 
+ 	kfree(mall_tc_entry);
++
++	return 0;
+ }
+ 
+ static int dsa_user_setup_tc_cls_matchall(struct net_device *dev,
+@@ -1598,8 +1600,7 @@ static int dsa_user_setup_tc_cls_matchall(struct net_device *dev,
+ 	case TC_CLSMATCHALL_REPLACE:
+ 		return dsa_user_add_cls_matchall(dev, cls, ingress);
+ 	case TC_CLSMATCHALL_DESTROY:
+-		dsa_user_del_cls_matchall(dev, cls);
+-		return 0;
++		return dsa_user_del_cls_matchall(dev, cls);
+ 	default:
+ 		return -EOPNOTSUPP;
+ 	}
