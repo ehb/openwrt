@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ehb beh <github@couchlock.de>
+Subject: [PATCH] net: dsa: keep hw-tc-offload on while a port has rules in hardware
+
+With "ethtool -K <port> hw-tc-offload off" the tc block callback turns
+down every command. That is right for a new rule. But a rule that was
+offloaded before stays in the hardware when it is deleted, or replaced by
+one without skip_sw: tc forgets it, the driver never hears of it, and the
+switch goes on dropping, redirecting or mirroring frames until it is reset.
+After
+
+  tc qdisc add dev lan1 clsact
+  tc filter add dev lan1 ingress protocol ip flower skip_sw \
+          dst_ip 203.0.113.215 action drop
+  ethtool -K lan1 hw-tc-offload off
+  tc filter del dev lan1 ingress
+
+frames to that address are still dropped, and nothing in tc shows why. A
+rule of an nft chain with "flags offload" cannot be deleted at all then.
+
+Refuse to turn the feature off while the port has rules in hardware, as
+mlxsw, mlx5, i40e and others do. The rules have to be deleted first; the
+kernel log says so. DSA knows the matchall rules of a port already. Store
+the cookies of the flower rules as well, in an xarray, as that has its own
+lock and nft calls in without the rtnl lock.
+
+To let the deletion through instead is not enough: "nft replace rule"
+deletes the old rule, has the new one refused, and cannot put the old one
+back, which ends in the WARN_ON_ONCE() of nft_flow_rule_offload_abort().
+
+Tested on a D-Link DGS-1210-10P (RTL8380M) with the 6.18 kernel of OpenWrt
+and its DSA driver, which is not in the tree: without this patch none of 5
+frames to that address arrives after the rule has been deleted. With it
+ethtool reports that the feature stays on, and after the deletion all 5
+arrive. Tested on net in User Mode Linux with flower, mirred and police
+from tc and with an nft chain. dsa_loop was given tc callbacks for that,
+which log each call: without this patch the driver is not told about the
+deletion, with it the feature stays on and the driver is told. Not tested
+on hardware with a driver from the tree. No selftests were run.
+
+Fixes: 44ae12a768b7 ("net: sched: move the can_offload check from binding phase to rule insertion phase")
+---
+--- a/net/dsa/user.c
++++ b/net/dsa/user.c
+@@ -1610,13 +1610,24 @@ static int dsa_user_add_cls_flower(struct net_device *dev,
+ 				   bool ingress)
+ {
+ 	struct dsa_port *dp = dsa_user_to_port(dev);
++	struct dsa_user_priv *p = netdev_priv(dev);
+ 	struct dsa_switch *ds = dp->ds;
+ 	int port = dp->index;
++	int err;
+ 
+ 	if (!ds->ops->cls_flower_add)
+ 		return -EOPNOTSUPP;
+ 
+-	return ds->ops->cls_flower_add(ds, port, cls, ingress);
++	err = xa_err(xa_store(&p->flower_rules[ingress], cls->cookie,
++			      xa_mk_value(0), GFP_KERNEL));
++	if (err)
++		return err;
++
++	err = ds->ops->cls_flower_add(ds, port, cls, ingress);
++	if (err)
++		xa_erase(&p->flower_rules[ingress], cls->cookie);
++
++	return err;
+ }
+ 
+ static int dsa_user_del_cls_flower(struct net_device *dev,
+@@ -1624,12 +1635,15 @@ static int dsa_user_del_cls_flower(struct net_device *dev,
+ 				   bool ingress)
+ {
+ 	struct dsa_port *dp = dsa_user_to_port(dev);
++	struct dsa_user_priv *p = netdev_priv(dev);
+ 	struct dsa_switch *ds = dp->ds;
+ 	int port = dp->index;
+ 
+ 	if (!ds->ops->cls_flower_del)
+ 		return -EOPNOTSUPP;
+ 
++	xa_erase(&p->flower_rules[ingress], cls->cookie);
++
+ 	return ds->ops->cls_flower_del(ds, port, cls, ingress);
+ }
+ 
+@@ -1693,6 +1707,23 @@ static int dsa_user_setup_tc_block_cb_eg(enum tc_setup_type type,
+ 	return dsa_user_setup_tc_block_cb(type, type_data, cb_priv, false);
+ }
+ 
++static int dsa_user_set_features(struct net_device *dev,
++				 netdev_features_t features)
++{
++	struct dsa_user_priv *p = netdev_priv(dev);
++
++	if (!(dev->features & ~features & NETIF_F_HW_TC))
++		return 0;
++
++	if (list_empty(&p->mall_tc_list) && xa_empty(&p->flower_rules[0]) &&
++	    xa_empty(&p->flower_rules[1]))
++		return 0;
++
++	netdev_err(dev, "Active offloaded tc filters, can't turn hw_tc_offload off\n");
++
++	return -EBUSY;
++}
++
+ static LIST_HEAD(dsa_user_block_cb_list);
+ 
+ static int dsa_user_setup_tc_block(struct net_device *dev,
+@@ -2616,6 +2647,7 @@ static const struct net_device_ops dsa_user_netdev_ops = {
+ 	.ndo_netpoll_cleanup	= dsa_user_netpoll_cleanup,
+ 	.ndo_poll_controller	= dsa_user_poll_controller,
+ #endif
++	.ndo_set_features	= dsa_user_set_features,
+ 	.ndo_setup_tc		= dsa_user_setup_tc,
+ 	.ndo_get_stats64	= dsa_user_get_stats64,
+ 	.ndo_vlan_rx_add_vid	= dsa_user_vlan_rx_add_vid,
+@@ -2831,6 +2863,8 @@ int dsa_user_create(struct dsa_port *port)
+ 
+ 	p->dp = port;
+ 	INIT_LIST_HEAD(&p->mall_tc_list);
++	xa_init(&p->flower_rules[0]);
++	xa_init(&p->flower_rules[1]);
+ 	INIT_LIST_HEAD(&p->bridge_host_fdbs);
+ 	port->user = user_dev;
+ 	dsa_user_setup_tagger(user_dev);
+@@ -2910,6 +2944,8 @@ void dsa_user_destroy(struct net_device *user_dev)
+ 
+ 	dsa_port_phylink_destroy(dp);
+ 	gro_cells_destroy(&p->gcells);
++	xa_destroy(&p->flower_rules[0]);
++	xa_destroy(&p->flower_rules[1]);
+ 	free_netdev(user_dev);
+ }
+ 
+--- a/net/dsa/user.h
++++ b/net/dsa/user.h
+@@ -8,6 +8,7 @@
+ #include <linux/list.h>
+ #include <linux/netpoll.h>
+ #include <linux/types.h>
++#include <linux/xarray.h>
+ #include <net/dsa.h>
+ #include <net/gro_cells.h>
+ 
+@@ -34,6 +35,9 @@ struct dsa_user_priv {
+ 	/* TC context */
+ 	struct list_head	mall_tc_list;
+ 
++	/* Cookies of the flower rules in hardware, egress and ingress */
++	struct xarray		flower_rules[2];
++
+ 	/* Host addresses of bridge FDB entries held through this port,
+ 	 * changed from the DSA workqueue, or with the port out of the bridge
+ 	 * and the workqueue flushed
