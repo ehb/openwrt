@@ -248,6 +248,20 @@ static bool otto_vlan_port_unaware(struct otto_dsa_priv *priv, int port)
 	return port != priv->r->cpu_port && !priv->ports[port].vlan_filtering;
 }
 
+/* Whether the switch looks up the frames of @port in the outer VID */
+static bool otto_vlan_port_outer(struct otto_dsa_priv *priv, int port)
+{
+	return !otto_vlan_port_unaware(priv, port) && (priv->outer_ports & BIT_ULL(port));
+}
+
+/* Whether @port takes the tag off each frame. For those that come in with an outer VID, the
+ * untagged ports of a VLAN in the VLAN table count for the outer tag only.
+ */
+static bool otto_vlan_port_untags(struct otto_dsa_priv *priv, int port)
+{
+	return otto_vlan_port_outer(priv, port) && !priv->ports[port].tagged_vlans;
+}
+
 /* A VLAN-unaware bridge forwards the tags of a frame as they are */
 void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port)
 {
@@ -256,7 +270,7 @@ void otto_vlan_port_commit_tags(struct otto_dsa_priv *priv, int port)
 		return;
 	}
 
-	priv->vlan->port_keep_tag_set(priv, port, 0, 1);
+	priv->vlan->port_keep_tag_set(priv, port, 0, !otto_vlan_port_untags(priv, port));
 	if (priv->ports[port].bridged && otto_vlan_port_unaware(priv, port))
 		regmap_set_bits(priv->map, priv->vlan->port_tag_ctrl + (port << 2),
 				priv->vlan->port_tag_keep);
@@ -308,15 +322,22 @@ void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 	struct dsa_port *dp = dsa_to_port(priv->ds, port);
 	bool unaware = otto_vlan_port_unaware(priv, port);
 	unsigned int num = dsa_port_bridge_num_get(dp);
+	bool outer = otto_vlan_port_outer(priv, port);
 	u16 pvid;
 
+	/* With a rule for its outer VID a frame keeps the VID of the user as the inner one */
 	pvid = unaware ? 0 : priv->ports[port].pvid;
-	if (pvid || (unaware && priv->ports[port].bridged))
+	if (!outer && (pvid || (unaware && priv->ports[port].bridged)))
 		pvid = otto_vlan_bridge_vid(priv, num, pvid);
 	otto_vlan_port_set_unaware_vid(priv, port, unaware ? pvid : 0);
 
+	/* The PVID in the register is the outer VID as well, except with @outer */
+	if (outer)
+		priv->vlan->fwd_on_inner(priv, port, false);
 	priv->vlan->port_pvid_set(priv, port, pvid, unaware);
 	otto_vlan_port_commit_tags(priv, port);
+	if (priv->vlan->outer_vid && !outer && !priv->ports[port].qinq)
+		priv->vlan->fwd_on_inner(priv, port, true);
 	otto_vlan_port_untagged_set(priv, port);
 }
 
@@ -796,11 +817,14 @@ static void otto_vlan_pb_vlan_set(struct otto_dsa_priv *priv, u32 reg, u16 pvid,
 	regmap_write_bits(priv->map, reg, GENMASK(27, 0), val);
 }
 
+/* The switch learns the source also in the outer VID a frame has before a rule gives it
+ * another one: let that be VLAN 0, where it learns nothing
+ */
 static void otto_vlan_838x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
 					 bool all_frames)
 {
-	otto_vlan_pb_vlan_set(priv, RTL838X_VLAN_PORT_PB_VLAN + (port << 2), pvid, pvid,
-			      all_frames);
+	otto_vlan_pb_vlan_set(priv, RTL838X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
+			      otto_vlan_port_outer(priv, port) ? 0 : pvid, all_frames);
 }
 
 static void otto_vlan_838x_port_qinq_set(struct otto_dsa_priv *priv, int port, bool enable)

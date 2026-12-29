@@ -466,6 +466,9 @@ struct otto_dsa_priv {
 	/** @vlan_untagged: VLANs that at least one port sends without a tag */
 	DECLARE_BITMAP(vlan_untagged, MAX_VLANS);
 
+	/** @outer_ports: those that look up addresses in the outer VID, under reg_mutex */
+	u64 outer_ports;
+
 	/** @lagmembers: Port (bit) is part of any LAG */
 	u64 lagmembers;
 
