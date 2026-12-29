@@ -49,7 +49,7 @@ struct rtl83xx_flow {
 	u32 chain_index;
 	u32 priority;
 	const void *mask;	/* flower's mask, shared by its filters of one pref, NULL for nft */
-	u32 mask_seq;		/* when flower added that mask */
+	u64 mask_seq;		/* flower tries the lowest first */
 	int move_to;
 	bool unmatched;		/* indev names another port: can never match here */
 };
@@ -1546,28 +1546,19 @@ static int otto_tc_lblock_pick(struct otto_dsa_priv *priv, struct rtl83xx_flow *
 }
 
 /* tc tries the rules of a port by pref, and within one pref flower tries its masks in the
- * order it added them. Its filters of one pref share their masks, and a new one goes to the
- * end of its list. The rules of an nft chain have one priority and match in the order they
- * were added, so each counts as a mask of its own; nft frees them once it is done.
- *
- * Shortcoming: flower does not tell drivers of rules with skip_hw. A mask that such a rule
- * has used first gets its number too late here, and its rules come after those of masks that
- * flower tries later. To fix that, flower has to pass on the order of its masks.
+ * order it numbers them. The rules of an nft chain have one priority and match in the order
+ * they were added, so each counts as a mask of its own.
  */
 static void otto_tc_flow_mask_seq(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
 {
 	struct rtl83xx_flow *f;
-	u32 last = 0;
 
-	list_for_each_entry(f, &priv->tc_flows, list) {
-		if (flow->mask && f->mask == flow->mask) {
-			flow->mask_seq = f->mask_seq;
-			return;
-		}
-		last = max(last, f->mask_seq);
-	}
+	if (flow->mask_seq)
+		return;
 
-	flow->mask_seq = last + 1;
+	list_for_each_entry(f, &priv->tc_flows, list)
+		flow->mask_seq = max(flow->mask_seq, f->mask_seq);
+	flow->mask_seq++;
 }
 
 /* Whether tc tries rule a before rule b. Filters with the same mask never match the same frame,
@@ -1843,6 +1834,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	flow->may_match_bcast = may_match_bcast;
 	flow->chain_index = f->common.chain_index;
 	flow->priority = f->common.prio;
+	flow->mask_seq = f->mask_order;	/* 0 for nft */
 	/* flower shares a mask between its filters. nft has one for each rule and frees it
 	 * once the rule is offloaded.
 	 */
