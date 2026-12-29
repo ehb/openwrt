@@ -118,6 +118,7 @@ struct otto_dsa_port {
 	bool bridged:1;
 	bool vlan_filtering:1;
 	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
+	u16 tagged_vlans;	/* how many VLANs it sends with a tag */
 	bool host_uc_flood;	/* protected by uc_lm_lock */
 	bool uc_copy;		/* protected by uc_lm_lock, Linux needs unknown unicast */
 	bool uc_trap;		/* the same, and it alone, also from unknown addresses. Only in a bridge */
@@ -461,6 +462,9 @@ struct otto_dsa_priv {
 
 	/** @vlan_shared: VLANs in which bridges share their addresses */
 	DECLARE_BITMAP(vlan_shared, MAX_VLANS);
+
+	/** @vlan_untagged: VLANs that at least one port sends without a tag */
+	DECLARE_BITMAP(vlan_untagged, MAX_VLANS);
 
 	/** @lagmembers: Port (bit) is part of any LAG */
 	u64 lagmembers;

@@ -621,6 +621,16 @@ void otto_vlan_bridge_vid_put(struct otto_dsa_priv *priv, unsigned int num)
 	priv->bridge_vid[num] = 0;
 }
 
+/* Count the VLANs that @port sends with a tag, and mark those that a port sends without */
+static void otto_vlan_tags_note(struct otto_dsa_priv *priv, int port, u16 vid, bool was_tagged,
+				const struct otto_vlan_info *info)
+{
+	bool tagged = info->member_ports & ~info->untagged_ports & BIT_ULL(port);
+
+	priv->ports[port].tagged_vlans += tagged - was_tagged;
+	__assign_bit(vid, priv->vlan_untagged, info->member_ports & info->untagged_ports);
+}
+
 static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
 				     enum igr_filter state)
 {
@@ -1354,6 +1364,7 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	struct net_device *bridge_dev;
 	struct otto_vlan_info info;
 	int proto, mst_slot;
+	bool was_tagged;
 
 	pr_debug("%s port %d, vid %d, flags %x\n",
 		 __func__, port, vlan->vid, vlan->flags);
@@ -1430,12 +1441,14 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 
 	/* sanitize untagged_ports - must be a subset */
 	info.untagged_ports &= info.member_ports;
+	was_tagged = info.member_ports & ~info.untagged_ports & BIT_ULL(port);
 
 	info.member_ports |= BIT_ULL(port);
 	if (vlan->flags & BRIDGE_VLAN_INFO_UNTAGGED)
 		info.untagged_ports |= BIT_ULL(port);
 	else
 		info.untagged_ports &= ~BIT_ULL(port);
+	otto_vlan_tags_note(priv, port, vlan->vid, was_tagged, &info);
 
 	priv->vlan->set_untagged(vlan->vid, info.untagged_ports);
 	pr_debug("Untagged ports, VLAN %d: %llx\n", vlan->vid, info.untagged_ports);
@@ -1462,6 +1475,7 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 {
 	struct otto_vlan_info info;
 	struct otto_dsa_priv *priv = ds->priv;
+	bool was_tagged;
 	u16 pvid;
 
 	pr_debug("%s: port %d, vid %d, flags %x\n",
@@ -1491,8 +1505,10 @@ int otto_vlan_port_del(struct dsa_switch *ds, int port,
 	priv->vlan->tables_read(vlan->vid, &info);
 
 	/* remove port from both tables */
+	was_tagged = info.member_ports & ~info.untagged_ports & BIT_ULL(port);
 	info.untagged_ports &= (~BIT_ULL(port));
 	info.member_ports &= (~BIT_ULL(port));
+	otto_vlan_tags_note(priv, port, vlan->vid, was_tagged, &info);
 
 	if (!(info.member_ports & ~BIT_ULL(priv->r->cpu_port))) {
 		priv->vlan_proto[vlan->vid] = 0;
