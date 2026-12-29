@@ -776,11 +776,12 @@ static void otto_vlan_838x_port_keep_tag_set(struct otto_dsa_priv *priv, int por
 /* RTL838x, RTL839x and RTL930x place each PVID above its two mode bits.
  * The PVID applies to untagged and priority-tagged frames, or to all of them.
  */
-static void otto_vlan_pb_vlan_set(struct otto_dsa_priv *priv, u32 reg, u16 pvid, bool all_frames)
+static void otto_vlan_pb_vlan_set(struct otto_dsa_priv *priv, u32 reg, u16 pvid, u16 outer_pvid,
+				  bool all_frames)
 {
 	u32 mode = all_frames ? PBVLAN_MODE_ALL_PKT : PBVLAN_MODE_UNTAG_AND_PRITAG;
 	u32 val = FIELD_PREP(GENMASK(1, 0), mode) | FIELD_PREP(GENMASK(13, 2), pvid) |
-		  FIELD_PREP(GENMASK(15, 14), mode) | FIELD_PREP(GENMASK(27, 16), pvid);
+		  FIELD_PREP(GENMASK(15, 14), mode) | FIELD_PREP(GENMASK(27, 16), outer_pvid);
 
 	regmap_write_bits(priv->map, reg, GENMASK(27, 0), val);
 }
@@ -788,7 +789,7 @@ static void otto_vlan_pb_vlan_set(struct otto_dsa_priv *priv, u32 reg, u16 pvid,
 static void otto_vlan_838x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
 					 bool all_frames)
 {
-	otto_vlan_pb_vlan_set(priv, RTL838X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
+	otto_vlan_pb_vlan_set(priv, RTL838X_VLAN_PORT_PB_VLAN + (port << 2), pvid, pvid,
 			      all_frames);
 }
 
@@ -915,7 +916,7 @@ static void otto_vlan_839x_port_keep_tag_set(struct otto_dsa_priv *priv, int por
 static void otto_vlan_839x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
 					 bool all_frames)
 {
-	otto_vlan_pb_vlan_set(priv, RTL839X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
+	otto_vlan_pb_vlan_set(priv, RTL839X_VLAN_PORT_PB_VLAN + (port << 2), pvid, pvid,
 			      all_frames);
 }
 
@@ -1087,7 +1088,7 @@ static void otto_vlan_930x_port_qinq_set(struct otto_dsa_priv *priv, int port, b
 static void otto_vlan_930x_port_pvid_set(struct otto_dsa_priv *priv, int port, u16 pvid,
 					 bool all_frames)
 {
-	otto_vlan_pb_vlan_set(priv, RTL930X_VLAN_PORT_PB_VLAN + (port << 2), pvid,
+	otto_vlan_pb_vlan_set(priv, RTL930X_VLAN_PORT_PB_VLAN + (port << 2), pvid, pvid,
 			      all_frames);
 }
 
