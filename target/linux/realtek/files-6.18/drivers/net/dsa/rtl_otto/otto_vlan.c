@@ -678,8 +678,8 @@ static void otto_vlan_shared_report(struct otto_dsa_priv *priv, u16 vid, u32 dir
 		clear_bit(vid, priv->vlan_shared);
 	else if (!test_and_set_bit(vid, priv->vlan_shared))
 		dev_info(priv->dev, "VLAN %u: %u bridges share its addresses: %s\n", vid,
-			 hweight32(direct), full ? "no reserved VID or no L2 entry is left" :
-			 "each has a tagged port in it, MST or 802.1ad");
+			 hweight32(direct), full ? "no reserved VID, L2 entry or rule is left" :
+			 "their tags, MST or 802.1ad do not allow to keep them apart");
 }
 
 /*
@@ -796,13 +796,13 @@ static bool otto_vlan_split(struct otto_dsa_priv *priv, unsigned int num, u16 vi
  * it. A bridge whose ports are all untagged in the VLAN can keep it in a VID of
  * the pool instead, by their PVID: the frames that leave do not show it. Only
  * those that come in with a tag are still looked up in the VLAN of the tag.
+ * With tagged ports it takes the outer VID, see otto_vlan_outer_sync().
  *
  * The ports in VLAN @vid have changed: one of the bridges at most may keep it
  * in @vid itself. Bridge @num moves first where there is a choice, the others
- * keep what they have learnt. RTL83xx cannot do that for a VLAN with tagged
- * ports, whose frames would leave with the other VID. A bridge with MST or
- * 802.1ad stays as well. One without VLAN filtering does not count, although
- * its ports are in the VLANs: its frames are all in the VID of the bridge.
+ * keep what they have learnt. A bridge with MST or 802.1ad stays as well. One
+ * without VLAN filtering does not count, although its ports are in the VLANs:
+ * its frames are all in the VID of the bridge.
  */
 static void otto_vlan_settle(struct otto_dsa_priv *priv, u16 vid, unsigned int num)
 {
@@ -1965,6 +1965,7 @@ int otto_vlan_msti_set(struct dsa_switch *ds, struct dsa_bridge bridge,
 }
 
 const struct otto_vlan_cfg otto_vlan_838x_cfg = {
+	.outer_vid = true,
 	.no_learn_profile = 1,
 	.port_aft = RTL838X_VLAN_PORT_AFT,
 	.port_igr_fltr = RTL838X_VLAN_PORT_IGR_FLTR,
