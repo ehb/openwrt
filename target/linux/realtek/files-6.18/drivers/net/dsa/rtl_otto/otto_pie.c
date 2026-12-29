@@ -1459,6 +1459,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 		[OTTO_PIE_HOLD] = { PIE_ROW(RTL838X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL838X_PREFIX_FIRST, 0), PIE_L3_RULES },
 	},
+	.tagst_untag_inner = RTL838X_PIE_TAGST_UNTAG_INNER,
 	.group_blocks = RTL838X_VLAN_FIRST,
 	.n_blocks = ARRAY_SIZE(rtl838x_block_templates),
 	.range_ctrl = RTL838X_RNG_CHK_CTRL,

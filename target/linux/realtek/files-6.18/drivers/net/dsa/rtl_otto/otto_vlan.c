@@ -399,8 +399,9 @@ static u64 otto_vlan_tagged_ports(struct otto_dsa_priv *priv, u64 ports)
 /*
  * Whether the frames of bridge @num leave with the right tags while its ports look up
  * addresses in the outer VID. The untagged ports of a VLAN then count for the outer tag
- * alone. A port sends the inner one or does not, whatever the VLAN. So each port has to send
- * all its VLANs with a tag, or all without.
+ * alone. A port sends the inner one or does not, whatever the VLAN, unless a rule takes it
+ * off the frames of the VLAN on all ports. So a port that sends some VLANs with a tag must
+ * not send one without that another port sends with it.
  */
 static bool otto_vlan_outer_possible(struct otto_dsa_priv *priv, unsigned int num)
 {
@@ -416,21 +417,28 @@ static bool otto_vlan_outer_possible(struct otto_dsa_priv *priv, unsigned int nu
 	tagged = otto_vlan_tagged_ports(priv, ports);
 	for_each_set_bit(vid, priv->vlan_untagged, OTTO_VLAN_RSV_START) {
 		priv->vlan->tables_read(vid, &info);
-		if (info.untagged_ports & tagged)
+		if ((info.untagged_ports & tagged) &&
+		    (info.member_ports & ~info.untagged_ports & ports))
 			return false;
 	}
 
 	return true;
 }
 
-/* The key of a rule: the VLAN and its bridge */
+/* The key of a rule: the VLAN, its bridge, and which of its frames */
 #define OTTO_VLAN_OUTER_VID	GENMASK(11, 0)
+#define OTTO_VLAN_OUTER_KIND	GENMASK(13, 12)
+#define   OTTO_VLAN_OUTER_ALL	0
+#define   OTTO_VLAN_OUTER_UNTAG	1	/* came without a tag, leaves without */
+#define   OTTO_VLAN_OUTER_ROUTER	2	/* came without a tag, for a MAC address of the switch */
+#define   OTTO_VLAN_OUTER_TRAP	3	/* came with a tag, for the CPU */
 #define OTTO_VLAN_OUTER_NUM	GENMASK(23, 16)
 
 /* The value of @r is the outer VID. Without a VLAN the rule keeps the inner one. */
 static void otto_vlan_outer_fill(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
 				 struct pie_rule *pr)
 {
+	int kind = FIELD_GET(OTTO_VLAN_OUTER_KIND, r->key);
 	u16 vid = FIELD_GET(OTTO_VLAN_OUTER_VID, r->key);
 
 	pr->itag = vid;
@@ -438,14 +446,36 @@ static void otto_vlan_outer_fill(struct otto_dsa_priv *priv, const struct otto_p
 	pr->ovid_sel = true;
 	pr->ovid_act = vid ? PIE_ACT_VID_ASSIGN : PIE_ACT_OVID_SHIFT_IVID;
 	pr->ovid_data = r->val;
+
+	if (kind == OTTO_VLAN_OUTER_ALL)
+		return;
+
+	pr->mask.itag_fmt = true;
+	if (kind == OTTO_VLAN_OUTER_TRAP) {
+		otto_pie_trap(priv, pr);
+		return;
+	}
+
+	pr->key.itag_fmt = true;	/* no tag, or one without a VID */
+	pr->key.dmac_hit_sw = kind == OTTO_VLAN_OUTER_ROUTER;
+	pr->mask.dmac_hit_sw = true;
+	if (kind == OTTO_VLAN_OUTER_UNTAG) {
+		pr->tagst_sel = true;
+		pr->tagst_data = priv->pie->tagst_untag_inner;
+	}
 }
 
-/* Have the rule for VLAN @vid of bridge @num, with @if_untagged only if a port sends it without
- * a tag
+/*
+ * Have the rules for VLAN @vid of bridge @num, with @if_untagged only if a port sends it
+ * without a tag. Where such a port sends others with one, a rule has to take the tag off. It
+ * would do so for the CPU and for routed frames as well: those that came in with a tag go to
+ * the CPU alone, those for the router have a rule of their own.
  */
 static int otto_vlan_outer_want(struct otto_dsa_priv *priv, unsigned int num, u16 vid,
 				bool if_untagged)
 {
+	int kind = OTTO_VLAN_OUTER_ALL, end = OTTO_VLAN_OUTER_ALL, err = 0;
+	u32 key = FIELD_PREP(OTTO_VLAN_OUTER_NUM, num) | vid;
 	u64 ports = otto_vlan_bridge_ports(priv, num);
 	struct otto_vlan_info info;
 
@@ -453,8 +483,16 @@ static int otto_vlan_outer_want(struct otto_dsa_priv *priv, unsigned int num, u1
 	if (if_untagged && !(info.untagged_ports & ports))
 		return 0;
 
-	return otto_pie_set_want(&priv->outer, FIELD_PREP(OTTO_VLAN_OUTER_NUM, num) | vid,
-				 otto_vlan_bridge_vid(priv, num, vid), ports);
+	if (info.untagged_ports & otto_vlan_tagged_ports(priv, ports)) {
+		kind = OTTO_VLAN_OUTER_UNTAG;
+		end = OTTO_VLAN_OUTER_TRAP;
+	}
+
+	for (; kind <= end && !err; kind++)
+		err = otto_pie_set_want(&priv->outer, key | FIELD_PREP(OTTO_VLAN_OUTER_KIND, kind),
+					otto_vlan_bridge_vid(priv, num, vid), ports);
+
+	return err;
 }
 
 /* The rules for the bridges that keep a VLAN with tagged ports in the pool, and their ports */
@@ -500,7 +538,7 @@ static int otto_vlan_outer_collect(struct otto_dsa_priv *priv, u64 *outer)
  * shows, while the inner tag stays what it is. Have the ports of all bridges do that which
  * keep a VLAN with tagged ports in a VID of the pool. A frame needs a rule for it then: one
  * without a tag that hits none gets VLAN 0, which all ports are in. After an error no VLAN may
- * stay there. What is left of the rules does nothing then.
+ * stay there. What is left of the rules can still act on tags, until the next change of a VLAN.
  */
 static int otto_vlan_outer_sync(struct otto_dsa_priv *priv)
 {

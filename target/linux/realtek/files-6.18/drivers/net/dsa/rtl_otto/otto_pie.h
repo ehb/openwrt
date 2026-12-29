@@ -22,6 +22,8 @@
 
 /* Tag status action of RTL838x: keep the inner tag as it came in, no change to the outer one */
 #define RTL838X_PIE_TAGST_KEEP_INNER	(3 << 2 | 2)
+/* The same without an inner tag */
+#define RTL838X_PIE_TAGST_UNTAG_INNER	(3 << 2 | 0)
 
 #define PIE_BLOCK_SIZE 128
 #define PIE_ROW(block, i)	((block) * PIE_BLOCK_SIZE + (i))
@@ -134,6 +136,7 @@ struct otto_pie_cfg {
 		u16 first;	/* row */
 		u16 n;		/* 0 without */
 	} regions[OTTO_PIE_REGIONS];
+	u8 tagst_untag_inner;	/* tag status action that takes off the inner tag alone */
 };
 
 /* What happens to the frames of @key, say a VLAN, that come in on @ports */
