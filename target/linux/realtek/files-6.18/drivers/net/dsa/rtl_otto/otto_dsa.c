@@ -1211,6 +1211,7 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 	err = otto_fdb_init(dev, priv);
 	if (err)
 		return err;
+	otto_vlan_init(priv);
 
 	priv->ds = devm_kzalloc(dev, sizeof(*priv->ds), GFP_KERNEL);
 	if (!priv->ds)
@@ -1274,6 +1275,9 @@ static int otto_dsa_sw_probe(struct platform_device *pdev)
 		dev_err(dev, "Error registering switch: %d\n", err);
 		goto err_register_switch;
 	}
+
+	enable_delayed_work(&priv->outer_work);
+	queue_delayed_work(priv->wq, &priv->outer_work, 0);
 
 	/* dsa_to_port returns dsa_port from the port list in
 	 * dsa_switch_tree, the tree is built when the switch
@@ -1341,6 +1345,7 @@ err_register_l3:
 	otto_dsa_switch_irq_disable(priv);
 	if (priv->link_state_irq_requested)
 		free_irq(priv->link_state_irq, priv->ds);
+	disable_delayed_work_sync(&priv->outer_work);
 	dsa_unregister_switch(priv->ds);
 err_register_switch:
 	cancel_delayed_work_sync(&priv->counters_work);
@@ -1368,6 +1373,7 @@ static void otto_dsa_sw_remove(struct platform_device *pdev)
 	 * when they are getting shut down.
 	 */
 	otto_fdb_vlan_macs_stop(priv);
+	disable_delayed_work_sync(&priv->outer_work);
 	otto_l3_remove(priv);
 	cancel_delayed_work_sync(&priv->counters_work);
 

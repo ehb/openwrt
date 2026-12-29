@@ -538,7 +538,7 @@ static int otto_vlan_outer_collect(struct otto_dsa_priv *priv, u64 *outer)
  * shows, while the inner tag stays what it is. Have the ports of all bridges do that which
  * keep a VLAN with tagged ports in a VID of the pool. A frame needs a rule for it then: one
  * without a tag that hits none gets VLAN 0, which all ports are in. After an error no VLAN may
- * stay there. What is left of the rules can still act on tags, until the next change of a VLAN.
+ * stay there. What is left of the rules can still act on tags, until the work has written them.
  */
 static int otto_vlan_outer_sync(struct otto_dsa_priv *priv)
 {
@@ -569,9 +569,11 @@ static int otto_vlan_outer_sync(struct otto_dsa_priv *priv)
 		      otto_pie_set_shrink(priv, &priv->outer_rest);
 	}
 	priv->outer_stale = err;
-	if (err && err != -ENOSPC)
+	if (err && err != -ENOSPC) {
 		dev_err_ratelimited(priv->dev, "rules for the VLANs of a bridge not written: %d\n",
 				    err);
+		queue_delayed_work(priv->wq, &priv->outer_work, 5 * HZ);
+	}
 
 	return outer ? err : 0;
 }
@@ -849,6 +851,29 @@ static void otto_vlan_ports_changed(struct otto_dsa_priv *priv, int port, u16 vi
 	otto_vlan_port_commit_pvid(priv, port);
 }
 
+/* After an error: write the rules again, and if that works, see which bridges can use them */
+static void otto_vlan_outer_work(struct work_struct *work)
+{
+	struct otto_dsa_priv *priv = container_of(to_delayed_work(work), struct otto_dsa_priv,
+						  outer_work);
+	int vid;
+
+	rtnl_lock();
+	mutex_lock(&priv->reg_mutex);
+	otto_vlan_outer_finish(priv, 0);
+	if (!priv->outer_stale) {
+		for (unsigned int num = 1; num < OTTO_DSA_MAX_BRIDGES; num++)
+			if (otto_vlan_bridge_ports(priv, num))
+				__assign_bit(num, &priv->outer_can,
+					     otto_vlan_outer_possible(priv, num));
+		for_each_set_bit(vid, priv->vlan_shared, OTTO_VLAN_RSV_START)
+			otto_vlan_settle(priv, vid, 0);
+		otto_vlan_outer_finish(priv, 0);
+	}
+	mutex_unlock(&priv->reg_mutex);
+	rtnl_unlock();
+}
+
 /*
  * @port has a new setting of VLAN filtering, like its bridge, whose VLANs count
  * only with it. DSA changes one port after the other, and the bridge before
@@ -953,6 +978,12 @@ static void otto_vlan_set_igr_filter(struct otto_dsa_priv *priv, int port,
 
 	regmap_write_bits(priv->map, reg, GENMASK(1, 0) << shift,
 			  (u32)(state & 0x3) << shift);
+}
+
+void otto_vlan_init(struct otto_dsa_priv *priv)
+{
+	INIT_DELAYED_WORK(&priv->outer_work, otto_vlan_outer_work);
+	disable_delayed_work(&priv->outer_work);
 }
 
 /* Initialize all VLANS */

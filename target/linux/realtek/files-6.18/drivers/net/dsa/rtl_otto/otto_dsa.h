@@ -475,7 +475,8 @@ struct otto_dsa_priv {
 	 */
 	u64 outer_ports;
 	u64 outer_late;		/* those whose new PVID or tags wait for their rules */
-	bool outer_stale;	/* after an error, until the rules are written */
+	bool outer_stale;	/* after an error, until @outer_work has written the rules */
+	struct delayed_work outer_work;
 	unsigned long outer_can;	/* bridges, by number, whose tags allow for it */
 	struct otto_pie_set outer;
 	struct otto_pie_set outer_rest;	/* a frame without a rule there keeps its VID */
