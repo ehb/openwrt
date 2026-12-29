@@ -607,12 +607,6 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 			csum = false;
 			break;
 		default:
-			/* FLOW_ACTION_VLAN_PUSH / _POP map to the ivid/ovid PIE
-			 * action fields via the translation in otto_tc_add_flow(),
-			 * which predates this offload and has never been exercised
-			 * through it. Keep them - and every other action - rejected
-			 * until that path is reviewed.
-			 */
 			return -EOPNOTSUPP;
 		}
 	}
@@ -792,33 +786,6 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 				return err;
 			flow->rule.rmk_sel = true;
 			flow->rule.rmk_data = RTL838X_PIE_RMK_DSCP(err);
-			break;
-
-		case FLOW_ACTION_ADD:
-			dev_err(priv->dev, "unsupported action: ADD\n");
-			return -EOPNOTSUPP;
-
-		case FLOW_ACTION_VLAN_PUSH:
-			dev_dbg(priv->dev, "action VLAN_PUSH\n");
-/*			TODO: act->vlan.proto */
-			flow->rule.ivid_act = PIE_ACT_VID_ASSIGN;
-			flow->rule.ivid_sel = true;
-			flow->rule.ivid_data = htons(act->vlan.vid);
-			flow->rule.ovid_act = PIE_ACT_VID_ASSIGN;
-			flow->rule.ovid_sel = true;
-			flow->rule.ovid_data = htons(act->vlan.vid);
-			flow->rule.fwd_mod_to_cpu = true;
-			break;
-
-		case FLOW_ACTION_VLAN_POP:
-			dev_dbg(priv->dev, "action VLAN_POP\n");
-			flow->rule.ivid_act = PIE_ACT_VID_ASSIGN;
-			flow->rule.ivid_data = 0;
-			flow->rule.ivid_sel = true;
-			flow->rule.ovid_act = PIE_ACT_VID_ASSIGN;
-			flow->rule.ovid_data = 0;
-			flow->rule.ovid_sel = true;
-			flow->rule.fwd_mod_to_cpu = true;
 			break;
 
 		case FLOW_ACTION_CSUM:
