@@ -1257,8 +1257,8 @@ int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families)
  * the copy of a frame for the CPU would let the switch forward it: the VLANs kept from a bridge
  * come before the copies.
  */
-#define RTL838X_COPY_FIRST	4
-#define RTL838X_GATE_FIRST	(RTL838X_COPY_FIRST + 1)
+#define RTL838X_VLAN_FIRST	4
+#define RTL838X_GATE_FIRST	(RTL838X_VLAN_FIRST + 1)
 #define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 1)
 #define RTL838X_PREFIX_FIRST	(RTL838X_HOLD_FIRST + 2)
 
@@ -1420,11 +1420,10 @@ static int otto_pie_838x_setup(struct otto_dsa_priv *priv)
 		return err;
 	}
 
-	/* The copies for the CPU have a logical block of their own behind tc: a tc rule that
-	 * drops or redirects a frame wins, one that lets it go on does not keep it from the CPU.
+	/* The copies for the CPU are in a logical block behind tc: a tc rule that drops or
+	 * redirects a frame wins, one that lets it go on does not keep it from the CPU.
 	 */
-	BUILD_BUG_ON(RTL838X_GATE_FIRST * PIE_BLOCK_SIZE !=
-		     RTL838X_PIE_COPY_FIRST + OTTO_PIE_COPY_RULES);
+	BUILD_BUG_ON(RTL838X_GATE_FIRST * PIE_BLOCK_SIZE != RTL838X_PIE_COPY_FIRST);
 
 	/* A set bit joins a block with the next one: the four of tc, and those of the traps and
 	 * routes in pairs
@@ -1438,7 +1437,7 @@ static const u8 rtl838x_block_templates[][3] = {
 	{ 0, 3, 4 },
 	{ 0, 1, 2 },
 	{ 0, 3, 4 },
-	[RTL838X_COPY_FIRST ... RTL838X_HOLD_FIRST - 1] = { 0, 0, 0 },
+	[RTL838X_VLAN_FIRST ... RTL838X_HOLD_FIRST - 1] = { 0, 0, 0 },
 	[RTL838X_HOLD_FIRST ... 11] = { PIE_USER_TEMPLATE, PIE_USER_TEMPLATE, PIE_USER_TEMPLATE },
 };
 
@@ -1447,20 +1446,20 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.spm_tells_lag_members = true,
 	.tagst_keep = true,
 	.regions = {
-		[OTTO_PIE_VLANDEV_MC] = { PIE_ROW(RTL838X_COPY_FIRST, 0), OTTO_VLANDEV_GROUPS },
-		[OTTO_PIE_VLANDEV] = { PIE_ROW(RTL838X_COPY_FIRST, OTTO_VLANDEV_GROUPS),
-				       112 - OTTO_VLANDEV_GROUPS },
+		[OTTO_PIE_VLANDEV_MC] = { PIE_ROW(RTL838X_VLAN_FIRST, 0), OTTO_VLANDEV_GROUPS },
+		[OTTO_PIE_VLANDEV] = { PIE_ROW(RTL838X_VLAN_FIRST, OTTO_VLANDEV_GROUPS),
+				       PIE_BLOCK_SIZE - OTTO_VLANDEV_GROUPS },
 		[OTTO_PIE_COPY] = { RTL838X_PIE_COPY_FIRST, OTTO_PIE_COPY_RULES },
-		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL838X_GATE_FIRST, 0), 1 },
-		[OTTO_PIE_GATE] = { PIE_ROW(RTL838X_GATE_FIRST, 1), 125 },
+		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL838X_GATE_FIRST, 16), 1 },
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL838X_GATE_FIRST, 17), 109 },
 		[OTTO_PIE_GATE_TRAP] = { PIE_ROW(RTL838X_GATE_FIRST, 126), 2 },
 		[OTTO_PIE_HOLD] = { PIE_ROW(RTL838X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL838X_PREFIX_FIRST, 0), PIE_L3_RULES },
 	},
-	.group_blocks = RTL838X_COPY_FIRST,
+	.group_blocks = RTL838X_VLAN_FIRST,
 	.n_blocks = ARRAY_SIZE(rtl838x_block_templates),
 	.range_ctrl = RTL838X_RNG_CHK_CTRL,
-	.tc_blocks = RTL838X_COPY_FIRST,
+	.tc_blocks = RTL838X_VLAN_FIRST,
 	.templates = rtl838x_templates[0],
 	.n_fields = ARRAY_SIZE(rtl838x_templates[0]),
 	.blk_tmplte_ctrl = RTL838X_ACL_BLK_TMPLTE_CTRL(0),
