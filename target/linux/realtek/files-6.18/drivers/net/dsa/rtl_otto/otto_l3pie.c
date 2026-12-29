@@ -468,7 +468,8 @@ static unsigned int otto_l3_dev_mtu(const struct net_device *dev, bool ipv6)
  */
 static u64 otto_l3pie_ingress_blocked(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *r)
 {
-	u64 blocked = otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.fdb.port);
+	u64 blocked = otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.fdb.port) |
+		      otto_vlan_route_blocked(ctrl->priv, r->nh.fdb.port, r->nh.fdb.rvid);
 	const struct net_device *dev;
 	struct dsa_port *dp;
 	unsigned int mtu;

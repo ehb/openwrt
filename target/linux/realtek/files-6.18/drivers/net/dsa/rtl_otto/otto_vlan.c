@@ -238,7 +238,13 @@ int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev)
 		if (br_vlan_enabled(lower) != !!vid)
 			return -EOPNOTSUPP;
 
-		return otto_vlan_bridge_vid(priv, num, vid);
+		/* A routed frame would leave with the tag of that VID, or without one */
+		vid = otto_vlan_bridge_vid(priv, num, vid);
+		if (vid >= OTTO_VLAN_RSV_START &&
+		    test_bit(vid - OTTO_VLAN_RSV_START, &priv->split_tagged))
+			return -EOPNOTSUPP;
+
+		return vid;
 	}
 
 	return -EOPNOTSUPP;
@@ -579,6 +585,34 @@ static int otto_vlan_outer_sync(struct otto_dsa_priv *priv)
 }
 
 /*
+ * The ports whose frames the switch must not route to a gateway behind @port in VLAN @vid:
+ * those that come in with an outer VID would keep the tag on a port that sends the VLAN without
+ * one, unless it takes off each. The gateway can move to the other ports of its bridge. Without
+ * one, or from other bridges, no frame gets there, see otto_iso_83xx_ingress_blocked().
+ */
+u64 otto_vlan_route_blocked(struct otto_dsa_priv *priv, int port, u16 vid)
+{
+	const struct net_device *br = NULL;
+	struct otto_vlan_info info;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	if (!priv->outer_ports)
+		return 0;
+
+	if (port < priv->ds->num_ports)
+		br = priv->ports[port].bridge_dev;
+
+	priv->vlan->tables_read(vid, &info);
+	for (int i = 0; i < priv->r->cpu_port; i++)
+		if (br && priv->ports[i].bridge_dev == br &&
+		    (info.untagged_ports & BIT_ULL(i)) && !otto_vlan_port_untags(priv, i))
+			return priv->outer_ports;
+
+	return 0;
+}
+
+/*
  * otto_vlan_bridge_vid() of VLAN @vid of bridge @num is no longer @from, and its
  * entries are in the new VID already. Have the frames of its ports follow.
  */
@@ -849,6 +883,9 @@ static void otto_vlan_ports_changed(struct otto_dsa_priv *priv, int port, u16 vi
 
 	otto_vlan_outer_finish(priv, num);
 	otto_vlan_port_commit_pvid(priv, port);
+	/* The rules of routes into its VLANs may depend on it, see otto_vlan_route_blocked() */
+	if (priv->outer_ports)
+		otto_dsa_vlans_changed(priv);
 }
 
 /* After an error: write the rules again, and if that works, see which bridges can use them */
