@@ -42,6 +42,9 @@ struct otto_mirror_cfg {
 	void (*set_target)(struct otto_dsa_priv *priv, int port, bool target);
 	/* PIE mirrors through a group instead of a copy-to-port action. */
 	bool pie_group;
+	/* Optional: the VLAN tag each group can put in front, and a bit for each that does */
+	u32 tag_reg;
+	u32 tag_add_reg;
 };
 
 extern const struct otto_mirror_cfg otto_mirror_838x_cfg;
@@ -54,7 +57,7 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 			 bool ingress, struct netlink_ext_ack *extack);
 void otto_mirror_port_del(struct dsa_switch *ds, int port,
 			  struct dsa_mall_mirror_tc_entry *mirror);
-int otto_mirror_group_get(struct otto_dsa_priv *priv, int port);
+int otto_mirror_group_get(struct otto_dsa_priv *priv, int port, u32 tag);
 void otto_mirror_group_put(struct otto_dsa_priv *priv, int group);
 int otto_mirror_838x_port_sample_set(struct otto_dsa_priv *priv, int port, u32 rate);
 

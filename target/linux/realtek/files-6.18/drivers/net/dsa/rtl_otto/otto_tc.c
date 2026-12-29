@@ -516,6 +516,23 @@ unsupported:
 	return -EOPNOTSUPP;
 }
 
+/* A mirror group can put a VLAN tag in front of its copies. In tc that is vlan push before
+ * the redirect or the mirror. Behind a mirror the frame goes on, and needs a vlan pop to be
+ * as it was.
+ */
+static bool otto_tc_tags_copy(const struct flow_action *action)
+{
+	const struct flow_action_entry *act = action->entries;
+
+	if (action->num_entries < 2 || act[0].id != FLOW_ACTION_VLAN_PUSH)
+		return false;
+	if (act[1].id == FLOW_ACTION_REDIRECT)
+		return action->num_entries == 2;
+
+	return act[1].id == FLOW_ACTION_MIRRED && action->num_entries > 2 &&
+	       act[2].id == FLOW_ACTION_VLAN_POP;
+}
+
 /* Linux runs the actions of a rule one after another, the PIE all at once. Take only
  * lists where that makes no difference: a copy holds the frame as it came in, and
  * nothing runs after an action that ends the list.
@@ -523,7 +540,7 @@ unsupported:
 static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow_rule *rule,
 					 struct netlink_ext_ack *extack)
 {
-	bool end = false, police = false, pedit = false, csum = false;
+	bool end = false, police = false, pedit = false, csum = false, push = false;
 	const struct flow_action_entry *act;
 	int i;
 
@@ -540,10 +557,23 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 		case FLOW_ACTION_ACCEPT:
 			end = true;
 			break;
+		case FLOW_ACTION_VLAN_PUSH:
+		case FLOW_ACTION_VLAN_POP:
+			if (!priv->mirror->tag_reg) {
+				NL_SET_ERR_MSG_MOD(extack, "vlan push not supported on this switch");
+				return -EOPNOTSUPP;
+			}
+			if (!otto_tc_tags_copy(&rule->action) || i != 2 * push) {
+				NL_SET_ERR_MSG_MOD(extack,
+						   "vlan: only push, redirect or push, mirror, pop");
+				return -EOPNOTSUPP;
+			}
+			push = true;
+			break;
 		case FLOW_ACTION_DROP:
 		case FLOW_ACTION_TRAP:
 		case FLOW_ACTION_REDIRECT:
-			if (i) {
+			if (i != push) {
 				NL_SET_ERR_MSG_MOD(extack,
 						   "drop, trap and redirect must be the only action");
 				return -EOPNOTSUPP;
@@ -551,7 +581,7 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 			end = true;
 			break;
 		case FLOW_ACTION_MIRRED:
-			if (i) {
+			if (i != push) {
 				NL_SET_ERR_MSG_MOD(extack, "mirror must be the first action");
 				return -EOPNOTSUPP;
 			}
@@ -715,6 +745,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	struct flow_rule *rule = flow_cls_offload_flow_rule(f);
 	const struct flow_action_entry *act;
 	int i, err, port;
+	u32 tag = 0;
 
 	dev_dbg(priv->dev, "adding flower rule\n");
 
@@ -741,6 +772,14 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 
 	flow_action_for_each(i, act, &rule->action) {
 		switch (act->id) {
+		case FLOW_ACTION_VLAN_PUSH:
+			tag = (u32)ntohs(act->vlan.proto) << 16 |
+			      act->vlan.prio << VLAN_PRIO_SHIFT | act->vlan.vid;
+			break;
+
+		case FLOW_ACTION_VLAN_POP:
+			break;
+
 		case FLOW_ACTION_ACCEPT:
 			/* A hit without actions: it only counts, and as the first
 			 * hit of its logical block it hides the later rules there.
@@ -816,9 +855,10 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			/* A copy through the forwarding action would take over the
 			 * forwarding decision of the L3 rules in later blocks. A
 			 * redirect needs the group where that action does not reach
-			 * the target, see otto_tc_redirect_forwards().
+			 * the target, see otto_tc_redirect_forwards(). Only a group
+			 * can add a tag.
 			 */
-			err = otto_mirror_group_get(priv, port);
+			err = otto_mirror_group_get(priv, port, tag);
 			if (err < 0) {
 				if (err == -ENOSPC)
 					NL_SET_ERR_MSG_MOD(f->common.extack,
@@ -833,7 +873,8 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 				flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
 				flow->rule.tagst_data = RTL838X_PIE_TAGST_KEEP;
 				otto_tc_flow_bypass_all(flow);
-				list_add(&flow->redirect, &priv->tc_redirects);
+				if (!tag)
+					list_add(&flow->redirect, &priv->tc_redirects);
 			}
 			break;
 

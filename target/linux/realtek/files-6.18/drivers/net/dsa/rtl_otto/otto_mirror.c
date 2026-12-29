@@ -17,6 +17,8 @@
 #define RTL838X_MIR_QID_CTRL(group)		(0xAD44 + ((group) << 2))
 #define   RTL838X_MIR_QID_CTRL_QID		GENMASK(3, 1)
 #define   RTL838X_MIR_QID_CTRL_EN		BIT(0)
+#define RTL838X_MIR_RSPAN_VLAN_CTRL		0xA340
+#define RTL838X_MIR_RSPAN_TX_CTRL		0xA350
 
 #define RTL930X_MIR_CTRL			(0xA2A0)
 #define RTL930X_MIR_DPM_CTRL			(0xA2C0)
@@ -98,6 +100,8 @@ const struct otto_mirror_cfg otto_mirror_838x_cfg = {
 	.get_config = otto_mirror_838x_get_config,
 	.set_target = otto_qos_838x_set_mirror_target,
 	.pie_group = true,
+	.tag_reg = RTL838X_MIR_RSPAN_VLAN_CTRL,
+	.tag_add_reg = RTL838X_MIR_RSPAN_TX_CTRL,
 };
 
 const struct otto_mirror_cfg otto_mirror_839x_cfg = {
@@ -114,13 +118,14 @@ const struct otto_mirror_cfg otto_mirror_931x_cfg = {
 };
 
 /* Caller must hold priv->reg_mutex */
-static int otto_mirror_group_find(struct otto_dsa_priv *priv, int port, u32 rate)
+static int otto_mirror_group_find(struct otto_dsa_priv *priv, int port, u32 rate, u32 tag)
 {
 	int group;
 
 	for (group = 0; group < 4; group++)
 		if (priv->mirror_group_ports[group] == port &&
-		    priv->mirror_group_rate[group] == rate)
+		    priv->mirror_group_rate[group] == rate &&
+		    priv->mirror_group_tag[group] == tag)
 			return group;
 	for (group = 0; group < 4; group++)
 		if (priv->mirror_group_ports[group] < 0)
@@ -153,10 +158,31 @@ static int otto_mirror_838x_group_sample(struct otto_dsa_priv *priv, int group, 
 	return err;
 }
 
+/* Have a group put a VLAN tag in front of its copies, or none for 0 */
+static int otto_mirror_group_tag_set(struct otto_dsa_priv *priv, int group, u32 tag)
+{
+	int err = 0;
+
+	if (tag == priv->mirror_group_tag[group])
+		return 0;
+
+	if (tag)
+		err = regmap_write(priv->map, priv->mirror->tag_reg + group * 4, tag);
+	if (!err)
+		err = regmap_update_bits(priv->map, priv->mirror->tag_add_reg, BIT(group),
+					 tag ? BIT(group) : 0);
+	if (!err)
+		priv->mirror_group_tag[group] = tag;
+
+	return err;
+}
+
 /* Caller must hold priv->reg_mutex */
 static void otto_mirror_group_release(struct otto_dsa_priv *priv, int group,
 				      struct otto_mirror_config *config)
 {
+	int port = priv->mirror_group_ports[group];
+	bool target = false;
 	u32 val;
 
 	if (priv->mirror_group_flower[group])
@@ -169,11 +195,14 @@ static void otto_mirror_group_release(struct otto_dsa_priv *priv, int group,
 			return;
 	}
 
-	/* The target of a group for samples is the CPU port, it keeps its thresholds */
-	if (priv->mirror->set_target && priv->mirror_group_ports[group] != priv->r->cpu_port)
-		priv->mirror->set_target(priv, priv->mirror_group_ports[group], false);
 	priv->mirror_group_ports[group] = -1;
 	regmap_write(priv->map, config->ctrl, 0);
+	otto_mirror_group_tag_set(priv, group, 0);
+	for (int i = 0; i < 4; i++)
+		target |= priv->mirror_group_ports[i] == port;
+	/* The target of a group for samples is the CPU port, it keeps its thresholds */
+	if (priv->mirror->set_target && port != priv->r->cpu_port && !target)
+		priv->mirror->set_target(priv, port, false);
 	if (priv->mirror_group_rate[group])
 		otto_mirror_838x_group_sample(priv, group, 0);
 }
@@ -201,7 +230,7 @@ int otto_mirror_838x_port_sample_set(struct otto_dsa_priv *priv, int port, u32 r
 		return 0;
 	}
 
-	group = otto_mirror_group_find(priv, cpu_port, rate);
+	group = otto_mirror_group_find(priv, cpu_port, rate, 0);
 	if (group < 0)
 		return group;
 
@@ -283,7 +312,7 @@ int otto_mirror_port_add(struct dsa_switch *ds, int port,
 			return -EBUSY;
 		}
 
-		group = otto_mirror_group_find(priv, mirror->to_local_port, 0);
+		group = otto_mirror_group_find(priv, mirror->to_local_port, 0, 0);
 		if (group < 0)
 			return group;
 
@@ -329,7 +358,7 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 
 		for (group = 0; group < 4; group++) {
 			if (priv->mirror_group_ports[group] == mirror->to_local_port &&
-			    !priv->mirror_group_rate[group])
+			    !priv->mirror_group_rate[group] && !priv->mirror_group_tag[group])
 				break;
 		}
 		if (group >= 4)
@@ -346,10 +375,10 @@ void otto_mirror_port_del(struct dsa_switch *ds, int port,
 	}
 }
 
-/* A flower rule mirrors through the group of its mirror port: the ACL mirror
+/* A flower rule mirrors through the group of its mirror port and VLAN tag: the ACL mirror
  * action picks the frames, the group's port masks stay as they are.
  */
-int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
+int otto_mirror_group_get(struct otto_dsa_priv *priv, int port, u32 tag)
 {
 	struct otto_mirror_config config;
 	int group, r;
@@ -358,12 +387,15 @@ int otto_mirror_group_get(struct otto_dsa_priv *priv, int port)
 		return -EOPNOTSUPP;
 
 	scoped_guard(mutex, &priv->reg_mutex) {
-		group = otto_mirror_group_find(priv, port, 0);
+		group = otto_mirror_group_find(priv, port, 0, tag);
 		if (group < 0)
 			return group;
 
 		r = priv->mirror->get_config(&config, group, port);
 		if (r < 0)
+			return r;
+		r = otto_mirror_group_tag_set(priv, group, tag);
+		if (r)
 			return r;
 
 		regmap_write(priv->map, config.ctrl, config.val);
