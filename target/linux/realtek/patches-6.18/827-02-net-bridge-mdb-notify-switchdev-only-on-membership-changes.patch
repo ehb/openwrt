@@ -1,0 +1,125 @@
+From 4d707bb997c3a0728c71eca2e1737d6ec2fd95c1 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Sun, 27 Dec 2026 10:12:22 +0000
+Subject: [PATCH net-next v3 2/4] net: bridge: mdb: notify switchdev only on membership changes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The bridge notifies switchdev of a port group not only when it is created,
+but also when its state changes: when an IGMPv3 or MLDv2 report changes
+its sources or filter mode, when its group timer turns it to INCLUDE and
+when its (S, G) entry is blocked or unblocked. The MDB object carries
+nothing of that state, so each of these reaches the driver as one more
+addition of the same MAC address and VID, while the deletion comes once.
+
+DSA counts the additions on its CPU ports and DSA links, so an entry of a
+DSA link that was added more often than deleted stays there for good.
+
+Send these changes to user space alone, as is already done for the
+offload flags, and rename br_mdb_flag_change_notify(), which now serves
+more than the flags.
+
+A replace through netlink still notifies switchdev. It clears the offload
+flags of the port group, and the repeated addition retries an offload
+that had failed, which mlxsw relies on. The repeated addition has the
+cookie of the first one, so it can be told from a new membership.
+
+Suggested-by: Jens Emil Schulz Østergaard <jensemil.schulzostergaard@microchip.com>
+Link: https://lore.kernel.org/netdev/DN4BH0TO8KZ0.1PCZKO375ZQNV@microchip.com/
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+---
+ net/bridge/br_mdb.c       | 9 ++++++---
+ net/bridge/br_multicast.c | 8 ++++----
+ net/bridge/br_private.h   | 4 ++--
+ net/bridge/br_switchdev.c | 2 +-
+ 4 files changed, 13 insertions(+), 10 deletions(-)
+
+diff --git a/net/bridge/br_mdb.c b/net/bridge/br_mdb.c
+index dd4420d25d1d0f5b9cb473ac2b72ba3455a47495..c6818321f3b0e11b7bb6aeb83ae9ff281c0a63b4 100644
+--- a/net/bridge/br_mdb.c
++++ b/net/bridge/br_mdb.c
+@@ -555,9 +555,12 @@ void br_mdb_notify(struct net_device *dev,
+ 	__br_mdb_notify(dev, mp, pg, type, true);
+ }
+ 
+-void br_mdb_flag_change_notify(struct net_device *dev,
+-			       struct net_bridge_mdb_entry *mp,
+-			       struct net_bridge_port_group *pg)
++/* For a change of an entry that switchdev already knows: its MDB object only
++ * says that the host or a port is in the group, so tell user space alone.
++ */
++void br_mdb_change_notify(struct net_device *dev,
++			  struct net_bridge_mdb_entry *mp,
++			  struct net_bridge_port_group *pg)
+ {
+ 	__br_mdb_notify(dev, mp, pg, RTM_NEWMDB, false);
+ }
+diff --git a/net/bridge/br_multicast.c b/net/bridge/br_multicast.c
+index 05e046cd9698d01ca5b79debfcfb9c76e135e8fd..0052db534bc0eb2b8ac9b668edf4c945f10c4979 100644
+--- a/net/bridge/br_multicast.c
++++ b/net/bridge/br_multicast.c
+@@ -625,7 +625,7 @@ static void br_multicast_fwd_src_handle(struct net_bridge_group_src *src)
+ 		sg_mp = br_mdb_ip_get(src->br, &sg_key.addr);
+ 		if (!sg_mp)
+ 			return;
+-		br_mdb_notify(src->br->dev, sg_mp, sg, RTM_NEWMDB);
++		br_mdb_change_notify(src->br->dev, sg_mp, sg);
+ 	}
+ }
+ 
+@@ -921,7 +921,7 @@ static void br_multicast_port_group_expired(struct timer_list *t)
+ 
+ 		if (WARN_ON(!mp))
+ 			goto out;
+-		br_mdb_notify(br->dev, mp, pg, RTM_NEWMDB);
++		br_mdb_change_notify(br->dev, mp, pg);
+ 	}
+ out:
+ 	spin_unlock(&br->multicast_lock);
+@@ -3008,7 +3008,7 @@ static int br_ip4_multicast_igmp3_report(struct net_bridge_mcast *brmctx,
+ 			break;
+ 		}
+ 		if (changed)
+-			br_mdb_notify(brmctx->br->dev, mdst, pg, RTM_NEWMDB);
++			br_mdb_change_notify(brmctx->br->dev, mdst, pg);
+ unlock_continue:
+ 		spin_unlock(&brmctx->br->multicast_lock);
+ 	}
+@@ -3150,7 +3150,7 @@ static int br_ip6_multicast_mld2_report(struct net_bridge_mcast *brmctx,
+ 			break;
+ 		}
+ 		if (changed)
+-			br_mdb_notify(brmctx->br->dev, mdst, pg, RTM_NEWMDB);
++			br_mdb_change_notify(brmctx->br->dev, mdst, pg);
+ unlock_continue:
+ 		spin_unlock(&brmctx->br->multicast_lock);
+ 	}
+diff --git a/net/bridge/br_private.h b/net/bridge/br_private.h
+index 128e24c5b48ecf19e14fa1e3544742dbcb651de7..85a352333cf078a0b3f8d9dd60c3962cc368a7e0 100644
+--- a/net/bridge/br_private.h
++++ b/net/bridge/br_private.h
+@@ -1010,8 +1010,8 @@ int br_mdb_hash_init(struct net_bridge *br);
+ void br_mdb_hash_fini(struct net_bridge *br);
+ void br_mdb_notify(struct net_device *dev, struct net_bridge_mdb_entry *mp,
+ 		   struct net_bridge_port_group *pg, int type);
+-void br_mdb_flag_change_notify(struct net_device *dev, struct net_bridge_mdb_entry *mp,
+-			       struct net_bridge_port_group *pg);
++void br_mdb_change_notify(struct net_device *dev, struct net_bridge_mdb_entry *mp,
++			  struct net_bridge_port_group *pg);
+ void br_rtr_notify(struct net_device *dev, struct net_bridge_mcast_port *pmctx,
+ 		   int type);
+ void br_multicast_del_pg(struct net_bridge_mdb_entry *mp,
+diff --git a/net/bridge/br_switchdev.c b/net/bridge/br_switchdev.c
+index 4dfb9a20ccc63cc29e2e97a85ce87a8c341085a6..a41dd568beace7090bcba8afb192db784a1135e2 100644
+--- a/net/bridge/br_switchdev.c
++++ b/net/bridge/br_switchdev.c
+@@ -584,7 +584,7 @@ static void br_switchdev_mdb_complete(struct net_device *dev, int err, void *pri
+ 		old_flags = p->flags;
+ 		br_multicast_set_pg_offload_flags(p, !err);
+ 		if (br_mdb_should_notify(br, old_flags ^ p->flags))
+-			br_mdb_flag_change_notify(br->dev, mp, p);
++			br_mdb_change_notify(br->dev, mp, p);
+ 	}
+ out:
+ 	spin_unlock_bh(&br->multicast_lock);

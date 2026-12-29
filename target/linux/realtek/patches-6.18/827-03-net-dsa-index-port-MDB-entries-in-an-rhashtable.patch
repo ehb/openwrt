@@ -1,0 +1,265 @@
+From a01deff31e9b1a63dcd9fb807faa409687e562c2 Mon Sep 17 00:00:00 2001
+From: Anatoliy Oleinikov <admin@wizle.tech>
+Date: Sun, 27 Dec 2026 10:12:23 +0000
+Subject: [PATCH net-next v3 3/4] net: dsa: index port MDB entries in an rhashtable
+
+DSA looks an MDB entry of a CPU port or a DSA link up by walking the list
+of all entries of the port. The bridge replays the deletions for a port
+that leaves it in the reverse order of the additions, so each of them
+walks the list to its end, under rtnl_lock. The next patch puts the
+entries of user ports on this list too, and a bridge can have thousands
+of groups.
+
+Look the entries up in an rhashtable. Keep the list, on which
+dsa_mdb_present_in_other_db() looks for an address in any database.
+
+The key includes a struct dsa_db, which cannot be hashed as a whole: it
+is a union with padding, and struct dsa_bridge in it has a refcount that
+changes from one call to another. Hash and compare only the members that
+dsa_db_equal() looks at.
+
+Insert the entry before calling the driver, as the insertion can fail.
+
+Signed-off-by: Anatoliy Oleinikov <admin@wizle.tech>
+---
+ include/net/dsa.h |  5 +++
+ net/dsa/dsa.c     | 11 ++++++
+ net/dsa/switch.c  | 99 ++++++++++++++++++++++++++++++++++++++++++++---
+ net/dsa/switch.h  |  2 +
+ 4 files changed, 111 insertions(+), 6 deletions(-)
+
+diff --git a/include/net/dsa.h b/include/net/dsa.h
+index dce0de09f0d0635ff223deea3b8943c67f04ef2b..aa080fba74eaed017b29e15747ac93136e23dcfa 100644
+--- a/include/net/dsa.h
++++ b/include/net/dsa.h
+@@ -11,6 +11,7 @@
+ #include <linux/if_ether.h>
+ #include <linux/list.h>
+ #include <linux/notifier.h>
++#include <linux/rhashtable-types.h>
+ #include <linux/timer.h>
+ #include <linux/workqueue.h>
+ #include <linux/of.h>
+@@ -323,6 +324,8 @@ struct dsa_port {
+ 	struct mutex		addr_lists_lock;
+ 	struct list_head	fdbs;
+ 	struct list_head	mdbs;
++	/* The entries of @mdbs by address, VID and database */
++	struct rhashtable	mdb_ht;
+ 
+ 	struct mutex		vlans_lock;
+ 	union {
+@@ -375,6 +378,8 @@ struct dsa_mac_addr {
+ 	u16 vid;
+ 	refcount_t refcount;
+ 	struct list_head list;
++	/* Used only on dsa_port::mdbs */
++	struct rhash_head ht_node;
+ 	struct dsa_db db;
+ };
+ 
+diff --git a/net/dsa/dsa.c b/net/dsa/dsa.c
+index c88b591f4d0b49fc6bad75eaf2f532808610815f..05724b60b57e4cfa84b091a328b7090dcd6785de 100644
+--- a/net/dsa/dsa.c
++++ b/net/dsa/dsa.c
+@@ -13,6 +13,7 @@
+ #include <linux/list.h>
+ #include <linux/module.h>
+ #include <linux/netdevice.h>
++#include <linux/rhashtable.h>
+ #include <linux/slab.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/of.h>
+@@ -1101,6 +1102,11 @@ static struct dsa_port *dsa_port_touch(struct dsa_switch *ds, int index)
+ 	if (!dp)
+ 		return NULL;
+ 
++	if (dsa_port_mdb_ht_init(dp)) {
++		kfree(dp);
++		return NULL;
++	}
++
+ 	dp->ds = ds;
+ 	dp->index = index;
+ 
+@@ -1510,6 +1516,11 @@ static void dsa_switch_release_ports(struct dsa_switch *ds)
+ 			kfree(a);
+ 		}
+ 
++		/* Stops the resizing, which looks at the entries, before they
++		 * are freed
++		 */
++		rhashtable_destroy(&dp->mdb_ht);
++
+ 		list_for_each_entry_safe(a, tmp, &dp->mdbs, list) {
+ 			dev_info(ds->dev,
+ 				 "Cleaning up multicast address %pM vid %u from port %d\n",
+diff --git a/net/dsa/switch.c b/net/dsa/switch.c
+index 83a9e97c2df4943293ba1217dbaa280c28c74d7d..6a43edebd67f02dcb2593a142716b95b59a655f6 100644
+--- a/net/dsa/switch.c
++++ b/net/dsa/switch.c
+@@ -6,10 +6,13 @@
+  *	Vivien Didelot <vivien.didelot@savoirfairelinux.com>
+  */
+ 
++#include <linux/hash.h>
+ #include <linux/if_bridge.h>
++#include <linux/jhash.h>
+ #include <linux/netdevice.h>
+ #include <linux/notifier.h>
+ #include <linux/if_vlan.h>
++#include <linux/rhashtable.h>
+ #include <net/switchdev.h>
+ 
+ #include "dsa.h"
+@@ -164,6 +167,78 @@ static struct dsa_mac_addr *dsa_mac_addr_find(struct list_head *addr_list,
+ 	return NULL;
+ }
+ 
++struct dsa_mdb_key {
++	const unsigned char *addr;
++	u16 vid;
++	const struct dsa_db *db;
++};
++
++/* Hash only what dsa_db_equal() compares: the rest of struct dsa_db, such as
++ * the refcount in struct dsa_bridge, can differ between equal databases.
++ */
++static u32 dsa_mdb_hash(const unsigned char *addr, u16 vid,
++			const struct dsa_db *db, u32 seed)
++{
++	u32 id = 0;
++
++	if (db->type == DSA_DB_PORT)
++		id = hash_ptr(db->dp, 32);
++	else if (db->type == DSA_DB_BRIDGE)
++		id = db->bridge.num;
++
++	return jhash_3words(vid, db->type, id, jhash(addr, ETH_ALEN, seed));
++}
++
++static u32 dsa_mdb_key_hashfn(const void *data, u32 len, u32 seed)
++{
++	const struct dsa_mdb_key *key = data;
++
++	return dsa_mdb_hash(key->addr, key->vid, key->db, seed);
++}
++
++static u32 dsa_mdb_obj_hashfn(const void *data, u32 len, u32 seed)
++{
++	const struct dsa_mac_addr *a = data;
++
++	return dsa_mdb_hash(a->addr, a->vid, &a->db, seed);
++}
++
++static int dsa_mdb_obj_cmpfn(struct rhashtable_compare_arg *arg,
++			     const void *obj)
++{
++	const struct dsa_mdb_key *key = arg->key;
++	const struct dsa_mac_addr *a = obj;
++
++	return !ether_addr_equal(a->addr, key->addr) || a->vid != key->vid ||
++	       !dsa_db_equal(&a->db, key->db);
++}
++
++static const struct rhashtable_params dsa_mdb_rht_params = {
++	.head_offset = offsetof(struct dsa_mac_addr, ht_node),
++	.hashfn = dsa_mdb_key_hashfn,
++	.obj_hashfn = dsa_mdb_obj_hashfn,
++	.obj_cmpfn = dsa_mdb_obj_cmpfn,
++	.automatic_shrinking = true,
++};
++
++int dsa_port_mdb_ht_init(struct dsa_port *dp)
++{
++	return rhashtable_init(&dp->mdb_ht, &dsa_mdb_rht_params);
++}
++
++static struct dsa_mac_addr *
++dsa_port_mdb_find(struct dsa_port *dp, const struct switchdev_obj_port_mdb *mdb,
++		  const struct dsa_db *db)
++{
++	struct dsa_mdb_key key = {
++		.addr = mdb->addr,
++		.vid = mdb->vid,
++		.db = db,
++	};
++
++	return rhashtable_lookup_fast(&dp->mdb_ht, &key, dsa_mdb_rht_params);
++}
++
+ static int dsa_port_do_mdb_add(struct dsa_port *dp,
+ 			       const struct switchdev_obj_port_mdb *mdb,
+ 			       struct dsa_db db)
+@@ -183,7 +258,7 @@ static int dsa_port_do_mdb_add(struct dsa_port *dp,
+ 
+ 	mutex_lock(&dp->addr_lists_lock);
+ 
+-	a = dsa_mac_addr_find(&dp->mdbs, mdb->addr, mdb->vid, db);
++	a = dsa_port_mdb_find(dp, mdb, &db);
+ 	if (a) {
+ 		refcount_inc(&a->refcount);
+ 		trace_dsa_mdb_add_bump(dp, mdb->addr, mdb->vid, &db,
+@@ -197,17 +272,28 @@ static int dsa_port_do_mdb_add(struct dsa_port *dp,
+ 		goto out;
+ 	}
+ 
++	ether_addr_copy(a->addr, mdb->addr);
++	a->vid = mdb->vid;
++	a->db = db;
++	refcount_set(&a->refcount, 1);
++
++	/* Can fail, so do it while there is nothing to undo in the driver */
++	err = rhashtable_insert_fast(&dp->mdb_ht, &a->ht_node,
++				     dsa_mdb_rht_params);
++	if (err) {
++		kfree(a);
++		goto out;
++	}
++
+ 	err = ds->ops->port_mdb_add(ds, port, mdb, db);
+ 	trace_dsa_mdb_add_hw(dp, mdb->addr, mdb->vid, &db, err);
+ 	if (err) {
++		rhashtable_remove_fast(&dp->mdb_ht, &a->ht_node,
++				       dsa_mdb_rht_params);
+ 		kfree(a);
+ 		goto out;
+ 	}
+ 
+-	ether_addr_copy(a->addr, mdb->addr);
+-	a->vid = mdb->vid;
+-	a->db = db;
+-	refcount_set(&a->refcount, 1);
+ 	list_add_tail(&a->list, &dp->mdbs);
+ 
+ out:
+@@ -235,7 +321,7 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
+ 
+ 	mutex_lock(&dp->addr_lists_lock);
+ 
+-	a = dsa_mac_addr_find(&dp->mdbs, mdb->addr, mdb->vid, db);
++	a = dsa_port_mdb_find(dp, mdb, &db);
+ 	if (!a) {
+ 		trace_dsa_mdb_del_not_found(dp, mdb->addr, mdb->vid, &db);
+ 		err = -ENOENT;
+@@ -255,6 +341,7 @@ static int dsa_port_do_mdb_del(struct dsa_port *dp,
+ 		goto out;
+ 	}
+ 
++	rhashtable_remove_fast(&dp->mdb_ht, &a->ht_node, dsa_mdb_rht_params);
+ 	list_del(&a->list);
+ 	kfree(a);
+ 
+diff --git a/net/dsa/switch.h b/net/dsa/switch.h
+index 5362ee9bfb68cfb52759c108d0626c55e19bb3a3..b5a2f90037f4be6c3531b2c9f3362dd582af3161 100644
+--- a/net/dsa/switch.h
++++ b/net/dsa/switch.h
+@@ -115,6 +115,8 @@ struct dsa_notifier_conduit_state_info {
+ struct dsa_vlan *dsa_vlan_find(struct list_head *vlan_list,
+ 			       const struct switchdev_obj_port_vlan *vlan);
+ 
++int dsa_port_mdb_ht_init(struct dsa_port *dp);
++
+ int dsa_tree_notify(struct dsa_switch_tree *dst, unsigned long e, void *v);
+ int dsa_broadcast(unsigned long e, void *v);
+ 
