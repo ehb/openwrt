@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ehb beh <github@couchlock.de>
+Date: Mon, 28 Dec 2026 22:00:55 +0100
+Subject: [PATCH RFC net-next] net/sched: flower: tell drivers the order of the masks
+
+Within one priority flower tries its masks in the order in which they
+were added, and the first filter that matches wins. Drivers get the
+filters one by one with nothing but the priority. Those with an ordered
+table put filters of the same priority in the order in which they
+arrive. That is not the order of flower:
+
+- A filter with a mask that is in use already is tried before those of
+  the masks that were added in between.
+- When a device joins a block that has filters, fl_reoffload() goes
+  through them backwards.
+- A mask that a filter with skip_hw has used first is older than the
+  driver can know.
+
+Number the masks and pass the number on in struct flow_cls_offload. The
+numbers of one chain and priority can be compared, as a block has a
+single classifier for them. nftables leaves the field at 0.
+
+Put a new mask into the hash table and into the list under one lock, so
+that the numbers follow the list also when filters are added in
+parallel, and nobody finds a mask without a number.
+
+Assisted-by: claude-code:claude-opus-5-6
+Assisted-by: antigravity:gemini-4-neon
+---
+ include/net/flow_offload.h |  1 +
+ net/sched/cls_flower.c     | 17 ++++++++++++-----
+ 2 files changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/include/net/flow_offload.h b/include/net/flow_offload.h
+index 70a02ee..e022905 100644
+--- a/include/net/flow_offload.h
++++ b/include/net/flow_offload.h
+@@ -699,6 +699,7 @@ struct flow_cls_offload {
+ 	struct flow_rule *rule;
+ 	struct flow_stats stats;
+ 	u32 classid;
++	u64 mask_order;	/* lowest first, within a chain and prio. 0: none */
+ };
+ 
+ enum offload_act_command  {
+diff --git a/net/sched/cls_flower.c b/net/sched/cls_flower.c
+index a17e403..b7890d9 100644
+--- a/net/sched/cls_flower.c
++++ b/net/sched/cls_flower.c
+@@ -103,6 +103,7 @@ struct fl_flow_mask {
+ 	struct list_head filters;
+ 	struct rcu_work rwork;
+ 	struct list_head list;
++	u64 order;
+ 	refcount_t refcnt;
+ };
+ 
+@@ -115,8 +116,9 @@ struct fl_flow_tmplt {
+ 
+ struct cls_fl_head {
+ 	struct rhashtable ht;
+-	spinlock_t masks_lock; /* Protect masks list */
++	spinlock_t masks_lock; /* Protect masks list and last_order */
+ 	struct list_head masks;
++	u64 last_order;
+ 	struct list_head hw_filters;
+ 	struct rcu_work rwork;
+ 	struct idr handle_idr;
+@@ -480,6 +482,7 @@ static int fl_hw_replace_filter(struct tcf_proto *tp,
+ 	cls_flower.rule->match.mask = &f->mask->key;
+ 	cls_flower.rule->match.key = &f->mkey;
+ 	cls_flower.classid = f->res.classid;
++	cls_flower.mask_order = f->mask->order;
+ 
+ 	err = tc_setup_offload_action(&cls_flower.rule->action, &f->exts,
+ 				      cls_flower.common.extack);
+@@ -2269,15 +2272,18 @@ static struct fl_flow_mask *fl_create_new_mask(struct cls_fl_head *head,
+ 	INIT_LIST_HEAD_RCU(&newmask->filters);
+ 
+ 	refcount_set(&newmask->refcnt, 1);
++
++	/* Other filters can use the mask once it is in the hash table */
++	spin_lock(&head->masks_lock);
++	newmask->order = ++head->last_order;
+ 	err = rhashtable_replace_fast(&head->ht, &mask->ht_node,
+ 				      &newmask->ht_node, mask_ht_params);
++	if (!err)
++		list_add_tail_rcu(&newmask->list, &head->masks);
++	spin_unlock(&head->masks_lock);
+ 	if (err)
+ 		goto errout_destroy;
+ 
+-	spin_lock(&head->masks_lock);
+-	list_add_tail_rcu(&newmask->list, &head->masks);
+-	spin_unlock(&head->masks_lock);
+-
+ 	return newmask;
+ 
+ errout_destroy:
+@@ -2732,6 +2738,7 @@ static int fl_reoffload(struct tcf_proto *tp, bool add, flow_setup_cb_t *cb,
+ 		}
+ 
+ 		cls_flower.classid = f->res.classid;
++		cls_flower.mask_order = f->mask->order;
+ 
+ 		err = tc_setup_cb_reoffload(block, tp, add, cb,
+ 					    TC_SETUP_CLSFLOWER, &cls_flower,
