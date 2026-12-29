@@ -460,14 +460,25 @@ struct otto_dsa_priv {
 	/** @split_vlan: the OTTO_VLAN_SPLIT() a VID of the pool stands for, or 0 */
 	u32 split_vlan[OTTO_VLAN_BRIDGE_VIDS];
 
+	/** @split_tagged: those of @split_vlan with a tagged port */
+	unsigned long split_tagged;
+
 	/** @vlan_shared: VLANs in which bridges share their addresses */
 	DECLARE_BITMAP(vlan_shared, MAX_VLANS);
 
 	/** @vlan_untagged: VLANs that at least one port sends without a tag */
 	DECLARE_BITMAP(vlan_untagged, MAX_VLANS);
 
-	/** @outer_ports: those that look up addresses in the outer VID, under reg_mutex */
+	/**
+	 * @outer_ports: the ports of the bridges that look up addresses in the outer VID, and
+	 * @outer the rules that choose it, see otto_vlan_outer_sync(); under reg_mutex
+	 */
 	u64 outer_ports;
+	u64 outer_late;		/* those whose new PVID or tags wait for their rules */
+	bool outer_stale;	/* after an error, until the rules are written */
+	unsigned long outer_can;	/* bridges, by number, whose tags allow for it */
+	struct otto_pie_set outer;
+	struct otto_pie_set outer_rest;	/* a frame without a rule there keeps its VID */
 
 	/** @lagmembers: Port (bit) is part of any LAG */
 	u64 lagmembers;

@@ -1255,7 +1255,8 @@ int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families)
 
 /* Ingress tc uses 0..3, the rest is for the regions. Only the first hit that forwards acts, and
  * the copy of a frame for the CPU would let the switch forward it: the VLANs kept from a bridge
- * come before the copies.
+ * come before the copies. A frame hits one rule of block 4 at most, those VLANs are for bridges
+ * without VLAN filtering, the outer VIDs for those with it.
  */
 #define RTL838X_VLAN_FIRST	4
 #define RTL838X_GATE_FIRST	(RTL838X_VLAN_FIRST + 1)
@@ -1448,7 +1449,9 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.regions = {
 		[OTTO_PIE_VLANDEV_MC] = { PIE_ROW(RTL838X_VLAN_FIRST, 0), OTTO_VLANDEV_GROUPS },
 		[OTTO_PIE_VLANDEV] = { PIE_ROW(RTL838X_VLAN_FIRST, OTTO_VLANDEV_GROUPS),
-				       PIE_BLOCK_SIZE - OTTO_VLANDEV_GROUPS },
+				       64 - OTTO_VLANDEV_GROUPS },
+		[OTTO_PIE_OUTER] = { PIE_ROW(RTL838X_VLAN_FIRST, 64), 63 },
+		[OTTO_PIE_OUTER_REST] = { PIE_ROW(RTL838X_VLAN_FIRST, 127), 1 },
 		[OTTO_PIE_COPY] = { RTL838X_PIE_COPY_FIRST, OTTO_PIE_COPY_RULES },
 		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL838X_GATE_FIRST, 16), 1 },
 		[OTTO_PIE_GATE] = { PIE_ROW(RTL838X_GATE_FIRST, 17), 109 },

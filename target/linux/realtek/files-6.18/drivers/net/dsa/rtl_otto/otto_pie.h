@@ -12,6 +12,7 @@
 #define PIE_ACT_REDIRECT_TO_PORT 4
 #define PIE_ACT_ROUTE_UC	6
 #define PIE_ACT_VID_ASSIGN	0
+#define PIE_ACT_OVID_SHIFT_IVID	2	/* the outer VID is the inner one plus an offset */
 
 /* Egress tag status action of RTL838x: both tags leave as they came in */
 #define RTL838X_PIE_TAGST_KEEP	(2 << 2 | 2)
@@ -65,6 +66,8 @@ struct otto_pie_tc_status {
 enum otto_pie_region {
 	OTTO_PIE_VLANDEV_MC,	/* broadcast and multicast the switch must not flood */
 	OTTO_PIE_VLANDEV,	/* VLANs of devices on bridge ports, not for the bridge */
+	OTTO_PIE_OUTER,		/* the outer VID for VLANs of bridges */
+	OTTO_PIE_OUTER_REST,	/* and for all others */
 	OTTO_PIE_COPY,		/* copies for the CPU, for rteth the row tells them from traps */
 	OTTO_PIE_GATE_SHUT,	/* tag gate: all to the CPU while one of its rules is missing */
 	OTTO_PIE_GATE,		/* VLANs that Linux routes go on to the routes */

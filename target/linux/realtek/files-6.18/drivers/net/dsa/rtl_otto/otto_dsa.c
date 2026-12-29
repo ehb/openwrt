@@ -168,7 +168,9 @@ static int otto_dsa_83xx_setup(struct dsa_switch *ds)
 	otto_stats_init_counters(priv);
 
 	otto_l2_83xx_flood_setup(priv);
-	otto_vlan_setup(priv);
+	err = otto_vlan_setup(priv);
+	if (err)
+		return err;
 
 	otto_rma_setup(priv);
 
@@ -232,7 +234,9 @@ static int otto_dsa_93xx_setup(struct dsa_switch *ds)
 	otto_stats_init(priv);
 	otto_stats_init_counters(priv);
 
-	otto_vlan_setup(priv);
+	err = otto_vlan_setup(priv);
+	if (err)
+		return err;
 
 	otto_rma_setup(priv);
 
