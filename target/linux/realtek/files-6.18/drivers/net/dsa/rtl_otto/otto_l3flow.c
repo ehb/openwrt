@@ -500,7 +500,7 @@ static int otto_l3flow_parse(struct otto_l3flow_block *block, struct flow_cls_of
 
 	flow->rule.phase = PHASE_VACL;
 	flow->rule.key.spn = in_port;
-	flow->rule.mask.spn = 0x7f;
+	flow->rule.mask.spn = priv->pie->spn_mask;
 	flow->rule.mask.frame_type = 3;
 	flow->rule.mask.not_first_frag = true;
 	flow->rule.mask.content_too_deep = true;
@@ -654,7 +654,8 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 	}
 	err = priv->r->l3flow->nexthop_get(priv, &flow->nh,
 					   ether_addr_to_u64(eth + ETH_ALEN),
-					   ether_addr_to_u64(eth), out_vid, out_port);
+					   ether_addr_to_u64(eth), out_vid, out_port,
+					   flow->rule.key.spn);
 	if (err)
 		goto free;
 	flow->rule.fwd_sel = true;
@@ -815,17 +816,18 @@ static int otto_l3flow_hardware_show(struct seq_file *s, void *unused)
 static int otto_l3flow_status_show(struct seq_file *s, void *unused)
 {
 	unsigned int active = 0, v4_used = 0, v6_used = 0;
+	unsigned int v4_total, v6_total, v4_free, v6_free;
 	struct otto_l3flow_ctrl *ctrl = s->private;
-	unsigned int v4_total, v6_total;
 	const struct otto_pie_cfg *pie;
 	struct otto_l3flow *flow;
-	bool enabled;
+	bool enabled, shared;
 
 	guard(mutex)(&ctrl->lock);
 	if (!ctrl->priv)
 		return -ENODEV;
 	pie = ctrl->priv->pie;
-	v4_total = pie->flow6_first - pie->flow_first;
+	shared = pie->flow6_first == pie->flow_first;
+	v4_total = otto_pie_flow4_end(pie) - pie->flow_first;
 	v6_total = pie->flow_end - pie->flow6_first;
 	list_for_each_entry(flow, &ctrl->flows, list) {
 		active++;
@@ -838,13 +840,15 @@ static int otto_l3flow_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "enabled %u\nactive %u\ninstalls %llu\nrefreshes %llu\n",
 		   enabled, active,
 		   ctrl->installs, ctrl->refreshes);
+	v4_free = enabled ? v4_total - v4_used - (shared ? v6_used : 0) : 0;
+	v6_free = enabled ? v6_total - v6_used - (shared ? v4_used : 0) : 0;
 	seq_printf(s, "rules_total %u\nrules_used %u\nrules_available %u\n",
-		   v4_total + v6_total, v4_used + v6_used,
-		   enabled ? v4_total + v6_total - v4_used - v6_used : 0);
+		   pie->flow_end - pie->flow_first, v4_used + v6_used,
+		   shared ? v4_free : v4_free + v6_free);
 	seq_printf(s, "ipv4_rules_total %u\nipv4_rules_used %u\nipv4_rules_available %u\n",
-		   v4_total, v4_used, enabled ? v4_total - v4_used : 0);
+		   v4_total, v4_used, v4_free);
 	seq_printf(s, "ipv6_rules_total %u\nipv6_rules_used %u\nipv6_rules_available %u\n",
-		   v6_total, v6_used, enabled ? v6_total - v6_used : 0);
+		   v6_total, v6_used, v6_free);
 	for (int i = 0; i < OTTO_L3FLOW_REMOVE_REASONS; i++)
 		seq_printf(s, "removed_%s %llu\n", otto_l3flow_remove_names[i], ctrl->removed[i]);
 	return 0;

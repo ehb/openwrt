@@ -148,6 +148,12 @@ struct otto_pie_cfg {
 	u8 tagst_untag_inner;	/* tag status action that takes off the inner tag alone */
 };
 
+/* The entry behind the last one for IPv4 flows, which can have the same as IPv6 ones */
+static inline int otto_pie_flow4_end(const struct otto_pie_cfg *cfg)
+{
+	return cfg->flow6_first > cfg->flow_first ? cfg->flow6_first : cfg->flow_end;
+}
+
 /* What happens to the frames of @key, say a VLAN, that come in on @ports */
 struct otto_pie_set_rule {
 	u64 ports;	/* none: no rule, all bits: after an error nobody knows */
