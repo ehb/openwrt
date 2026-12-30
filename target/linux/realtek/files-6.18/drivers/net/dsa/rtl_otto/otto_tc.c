@@ -1283,7 +1283,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		err = -EOPNOTSUPP;
 		goto out_remove;
 	} else {
-		flow->rule.spn_m = 0x7f;
+		flow->rule.spn_m = priv->pie->spn_mask;
 	}
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the

@@ -85,6 +85,8 @@ struct otto_pie_cfg {
 	int entry_words;	/* 32 bit words of a row */
 	int data_bit;		/* bit of the row where the value of field 0 starts, 16 bits each */
 	int mask_bit;		/* the same for the masks, not at the start of a word everywhere */
+	u8 spn_mask;		/* all bits of a source port */
+	u8 tid_mask;		/* all bits of the number of a template */
 	bool icmp_swab;		/* ICMP type and code are swapped */
 	u32 blk_lookup_ctrl;	/* register with a bit for each block that turns its lookup on */
 	u32 clr_ctrl;		/* register that empties rows */
