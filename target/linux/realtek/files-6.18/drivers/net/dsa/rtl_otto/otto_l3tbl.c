@@ -87,11 +87,6 @@ static void otto_l3tbl_prepare_route_attrs(struct otto_l3_ctrl *ctrl,
 	attr->ttl_check = false;
 }
 
-static bool otto_l3tbl_fasttrack_enabled(struct otto_dsa_priv *priv)
-{
-	return priv->l3_ctrl && READ_ONCE(priv->l3_ctrl->fasttrack);
-}
-
 static u32 otto_l3tbl_930x_host_hash4(u32 ip, int algorithm)
 {
 	u32 s0, s1, pH;
@@ -1555,28 +1550,15 @@ static int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l
 {
 	struct otto_l3_dmac key = { .mac = dmac };
 	struct otto_l3_ctrl *ctrl = priv->l3_ctrl;
-	struct otto_l2_entry e = {};
-	u8 mac[ETH_ALEN];
 	int idx, err;
 
-	ASSERT_RTNL();
-	if (!otto_l3tbl_fasttrack_enabled(priv) || !ctrl->cfg->set_nexthop)
+	if (!ctrl->cfg->set_nexthop)
 		return -EOPNOTSUPP;
-	if (port < 0 || port >= priv->ds->num_ports || !dsa_is_user_port(priv->ds, port) ||
-	    (priv->lagmembers & BIT_ULL(port)) || vlan >= VLAN_VID_MASK ||
-	    smac >> 48 || dmac >> 48)
-		return -EOPNOTSUPP;
-	u64_to_ether_addr(smac, mac);
-	if (!is_valid_ether_addr(mac))
-		return -EINVAL;
-	u64_to_ether_addr(dmac, mac);
-	if (!is_valid_ether_addr(mac))
-		return -EINVAL;
+	err = otto_l3_flow_nexthop_init(priv, nh, smac, dmac, vlan, port);
+	if (err)
+		return err;
 
 	mutex_lock(&ctrl->resource_lock);
-	memset(nh, 0, sizeof(*nh));
-	nh->if_id = -1;
-	nh->dmac_id = -1;
 	mutex_lock(ctrl->lock);
 	idx = find_first_zero_bit(ctrl->host_route_use_bm, MAX_HOST_ROUTES);
 	if (idx < MAX_HOST_ROUTES)
@@ -1587,32 +1569,16 @@ static int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l
 		goto unlock;
 	}
 	nh->id = MAX_ROUTES + idx;
-	nh->fdb.mac = nh->gw = dmac;
-	nh->fdb.rvid = vlan;
 	nh->if_id = otto_l3tbl_alloc_egress_intf(ctrl, smac, vlan, FLOW_MTU_ID);
 	if (nh->if_id < 0) {
 		err = nh->if_id;
 		goto release;
 	}
-	nh->dmac_id = otto_l3_dmac_get(ctrl, &key);
-	if (nh->dmac_id < 0) {
-		err = nh->dmac_id;
-		goto release;
-	}
-	err = otto_fdb_nexthop_add(priv, &nh->fdb, port, nh->dmac_id);
+	err = otto_l3_flow_station_get(ctrl, nh, &key, port);
 	if (err)
 		goto release;
-
-	/* The entry, rather than a CPU-port fallback, must name the neighbour
-	 * on exactly the physical port selected by the flowtable.
-	 */
 	mutex_lock(ctrl->lock);
-	if (!otto_l2_holds(priv, nh->fdb.l2_id, nh->fdb.l2_seed, &e) || !e.next_hop ||
-	    e.port != port || e.is_trunk || e.stack_dev || e.block_da || e.suspended) {
-		err = -EAGAIN;
-	} else {
-		err = ctrl->cfg->set_nexthop(ctrl, nh->id, nh->fdb.l2_id, nh->if_id);
-	}
+	err = ctrl->cfg->set_nexthop(ctrl, nh->id, nh->fdb.l2_id, nh->if_id);
 	mutex_unlock(ctrl->lock);
 	if (err)
 		goto release;

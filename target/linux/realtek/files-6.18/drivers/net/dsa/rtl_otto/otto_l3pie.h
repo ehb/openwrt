@@ -16,6 +16,7 @@ struct net_device;
 struct otto_dsa_priv;
 struct otto_l3_ctrl;
 struct otto_l3_dmac;
+struct otto_l3_nexthop;
 struct otto_l3_route;
 
 #define MAX_SWITCH_MACS 16
@@ -48,7 +49,7 @@ void otto_l3pie_route_mac_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r
 int otto_l3pie_switch_mac_get(struct otto_l3_ctrl *ctrl, u64 mac);
 void otto_l3pie_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx);
 void otto_l3pie_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *dev, u64 mac);
-bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, const struct otto_l3_nexthop *nh,
 				   const struct otto_l3_dmac *key);
 int otto_l3pie_isolation_init(struct otto_l3_ctrl *ctrl);
 int otto_l3pie_guards_init(struct otto_l3_ctrl *ctrl);

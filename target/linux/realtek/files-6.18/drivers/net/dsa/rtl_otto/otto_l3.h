@@ -324,6 +324,10 @@ bool otto_l3_route_offloaded(struct otto_l3_ctrl *ctrl);
 int otto_l3_route_place(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
 int otto_l3_dmac_get(struct otto_l3_ctrl *ctrl, const struct otto_l3_dmac *dmac);
 void otto_l3_dmac_put(struct otto_l3_ctrl *ctrl, int idx);
+int otto_l3_flow_nexthop_init(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+			      u64 smac, u64 dmac, u16 vlan, int port);
+int otto_l3_flow_station_get(struct otto_l3_ctrl *ctrl, struct otto_l3_nexthop *nh,
+			     const struct otto_l3_dmac *key, int port);
 void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 			     u64 mac);
 void otto_l3_route_teardown(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r);
