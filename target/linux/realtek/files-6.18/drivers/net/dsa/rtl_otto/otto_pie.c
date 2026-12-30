@@ -292,7 +292,9 @@ static bool otto_pie_verify_template(const struct otto_pie_cfg *cfg, const struc
 	if (pr->tos_proto_m)
 		need |= BIT_ULL(PIE_FIELD_IP_TOS_PROTO);
 	if (pr->tcp_info_m)
-		need |= BIT_ULL(PIE_FIELD_TCP_INFO);
+		need |= BIT_ULL(cfg->icmp_in_sport ? PIE_FIELD_TCP_INFO : PIE_FIELD_ICMP_IGMP);
+	if (pr->l34_header_m)
+		need |= BIT_ULL(PIE_FIELD_L34_HEADER);
 	if (pr->sport_m)
 		need |= BIT_ULL(PIE_FIELD_L4_SPORT);
 	if (pr->dport_m)
@@ -409,8 +411,11 @@ static void otto_pie_field_get(const struct otto_pie_cfg *cfg, const struct pie_
 		*mask = pr->dport_m;
 		break;
 	case PIE_FIELD_ICMP_IGMP:
+		/* RTL83xx has the TCP flags here as well */
 		*data = cfg->icmp_swab ? swab16(pr->icmp_igmp) : pr->icmp_igmp;
 		*mask = cfg->icmp_swab ? swab16(pr->icmp_igmp_m) : pr->icmp_igmp_m;
+		*data |= pr->tcp_info;
+		*mask |= pr->tcp_info_m;
 		break;
 	case PIE_FIELD_TCP_INFO:
 		*data = pr->tcp_info;
@@ -537,6 +542,10 @@ static void otto_pie_field_set(const struct otto_pie_cfg *cfg, struct pie_rule *
 	case PIE_FIELD_ICMP_IGMP:
 		pr->icmp_igmp = cfg->icmp_swab ? swab16(data) : data;
 		pr->icmp_igmp_m = cfg->icmp_swab ? swab16(mask) : mask;
+		break;
+	case PIE_FIELD_L34_HEADER:
+		pr->l34_header = data;
+		pr->l34_header_m = mask;
 		break;
 	case PIE_FIELD_RANGE_CHK:
 		pr->field_range_check = data;
@@ -761,6 +770,20 @@ int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int i
 
 /* The registers of a user template hold the IDs of its 12 fields */
 #define PIE_USER_TEMPLATE_WORDS		DIV_ROUND_UP(N_FIXED_FIELDS, 5)
+#define PIE_83XX_USER_TEMPLATES		3
+
+/* User templates 6 and 7 of RTL83xx: IPv4 flows, and the first row of IPv6 ones. OTAG and
+ * the EtherType only fill them up.
+ */
+#define PIE_83XX_FLOW4_TEMPLATE {								\
+	PIE_FIELD_SIP0, PIE_FIELD_SIP1, PIE_FIELD_DIP0, PIE_FIELD_DIP1,				\
+	PIE_FIELD_IP_TOS_PROTO, PIE_FIELD_L4_SPORT, PIE_FIELD_L4_DPORT, PIE_FIELD_ICMP_IGMP,	\
+	PIE_FIELD_ITAG, PIE_FIELD_L34_HEADER, PIE_FIELD_OTAG, PIE_FIELD_ETHERTYPE }
+
+#define PIE_83XX_FLOW6_TEMPLATE {								\
+	PIE_FIELD_SIP0, PIE_FIELD_SIP1, PIE_FIELD_SIP2, PIE_FIELD_SIP3,				\
+	PIE_FIELD_SIP4, PIE_FIELD_SIP5, PIE_FIELD_SIP6, PIE_FIELD_SIP7,				\
+	PIE_FIELD_ITAG, PIE_FIELD_L34_HEADER, PIE_FIELD_OTAG, PIE_FIELD_ETHERTYPE }
 
 static void otto_pie_user_template_pack(const u8 *fields, u32 *w)
 {
@@ -1077,9 +1100,90 @@ int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families)
 	return err;
 }
 
+/* All user templates of RTL838x or RTL839x, which has them from register @reg on */
+static int otto_pie_83xx_user_templates_init(struct otto_dsa_priv *priv, u32 reg,
+					     const u8 (*fields)[N_FIXED_FIELDS])
+{
+	for (int i = 0; i < PIE_83XX_USER_TEMPLATES; i++) {
+		int err = otto_pie_user_template_write(priv, reg + i * PIE_USER_TEMPLATE_WORDS * 4,
+						       fields[i]);
+
+		if (err) {
+			dev_err(priv->dev, "PIE user template %d not set up\n",
+				PIE_USER_TEMPLATE + i);
+			return err;
+		}
+	}
+
+	return 0;
+}
+
+/* Give the blocks of flows the templates of tc or their own, joined with the blocks before
+ * them or not. On RTL839x that changes nothing, as tc has no use for them. After an error
+ * nobody can use them.
+ */
+static int otto_pie_83xx_flow_blocks_set(struct otto_dsa_priv *priv, bool flows)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	int first = cfg->flow_first / PIE_BLOCK_SIZE;
+	int end = cfg->flow_end / PIE_BLOCK_SIZE;
+	int n = cfg->block_n_templates;
+	int err = 0;
+
+	if (cfg->blk_group_ctrl)
+		err = regmap_assign_bits(priv->map, cfg->blk_group_ctrl, BIT(first - 1), !flows);
+	for (int i = first; i < end && !err; i++)
+		err = otto_pie_block_templates_write(priv, i, flows ?
+						     cfg->flow_templates + (i - first) * n :
+						     cfg->block_templates + i * n);
+	for (int i = first; i < end && err; i++)
+		otto_pie_block_disable(priv, i);
+
+	return err;
+}
+
+/* Take the blocks for the rules of flows, if tc has none there. They are a logical block of
+ * their own, behind that of tc: both a tc rule and a flow can act on a frame.
+ */
+int otto_pie_83xx_flow_reserve(struct otto_dsa_priv *priv)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	int err;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	if (priv->flow_pie_reserved)
+		return 0;
+	if (find_next_bit(priv->pie_use_bm, cfg->flow_end, cfg->flow_first) < cfg->flow_end)
+		return -EBUSY;
+
+	err = otto_pie_83xx_flow_blocks_set(priv, true);
+	if (!err)
+		WRITE_ONCE(priv->flow_pie_reserved, true);
+
+	return err;
+}
+
+/* The rules of all flows are gone, except those of a block that failed */
+int otto_pie_83xx_flow_release(struct otto_dsa_priv *priv)
+{
+	int err;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	if (!priv->flow_pie_reserved)
+		return 0;
+
+	err = otto_pie_83xx_flow_blocks_set(priv, false);
+	WRITE_ONCE(priv->flow_pie_reserved, false);
+
+	return err;
+}
+
 /* RTL838X */
 
-/* Ingress tc uses 0..3, the rest is for the regions */
+/* Ingress tc uses 0..3, the rest is for the regions. Flow offload can reserve 2 and 3. */
+#define RTL838X_FLOW_FIRST	2
 #define RTL838X_GATE_FIRST	4
 #define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 2)
 #define RTL838X_PREFIX_FIRST	(RTL838X_HOLD_FIRST + 2)
@@ -1088,7 +1192,7 @@ int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families)
  * be copied from the Ethernet Frame header into the 12 User-definable fields of the Packet
  * Inspection Engine's buffer. The following defines the field contents for each of the fixed
  * templates. Additionally, 3 user-definable templates can be set up via the definitions
- * in RTL838X_ACL_TMPLTE_CTRL control registers; otto_pie_838x_init() sets up template 5.
+ * in RTL838X_ACL_TMPLTE_CTRL control registers, which otto_pie_838x_init() does.
  * TODO: See all src/app/diag_v2/src/diag_pie.c
  */
 static const u8 rtl838x_templates[][N_FIXED_FIELDS] = {
@@ -1120,11 +1224,15 @@ static const u8 rtl838x_templates[][N_FIXED_FIELDS] = {
 		PIE_FIELD_DIP4, PIE_FIELD_DIP5, PIE_FIELD_DIP6, PIE_FIELD_DIP7,
 		PIE_FIELD_SPM0, PIE_FIELD_SPM1, PIE_FIELD_ICMP_IGMP, PIE_FIELD_IP_TOS_PROTO,
 	},
+	PIE_83XX_FLOW4_TEMPLATE,
+	PIE_83XX_FLOW6_TEMPLATE,
 };
 
-/* What the SoC calls the fields of user template 5 (SDK _dal_maple_acl_log2PhyTmplteField) */
-static const u8 rtl838x_user_template[N_FIXED_FIELDS] = {
-	15, 16, 34, 35, 36, 37, 38, 39, 1, 2, 21, 17,
+/* What the SoC calls the fields of the user templates (SDK _dal_maple_acl_log2PhyTmplteField) */
+static const u8 rtl838x_user_templates[PIE_83XX_USER_TEMPLATES][N_FIXED_FIELDS] = {
+	{ 15, 16, 34, 35, 36, 37, 38, 39, 1, 2, 21, 17 },
+	{ 13, 14, 15, 16, 17, 19, 20, 21, 12, 18, 11, 10 },
+	{ 13, 14, 28, 29, 30, 31, 32, 33, 12, 18, 11, 10 },
 };
 
 static void otto_pie_838x_read_fixed_fields(u32 r[], struct pie_rule *pr)
@@ -1415,12 +1523,10 @@ static int otto_pie_838x_init(struct otto_dsa_priv *priv)
 	/* Routing bypasses source port filter */
 	regmap_write_bits(priv->map, RTL838X_DMY_REG27, 1, 1);
 
-	err = otto_pie_user_template_write(priv, RTL838X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
-					   rtl838x_user_template);
-	if (err) {
-		dev_err(priv->dev, "PIE user template %d not set up\n", PIE_USER_TEMPLATE);
+	err = otto_pie_83xx_user_templates_init(priv, RTL838X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+						rtl838x_user_templates);
+	if (err)
 		return err;
-	}
 
 	otto_pie_regions_reserve(priv);
 
@@ -1442,6 +1548,11 @@ static const u8 rtl838x_block_templates[][3] = {
 	[RTL838X_HOLD_FIRST ... 11] = { PIE_USER_TEMPLATE, PIE_USER_TEMPLATE, PIE_USER_TEMPLATE },
 };
 
+/* The IPv4 flows, and the IPv6 ones in pairs */
+static const u8 rtl838x_flow_templates[][3] = {
+	[0 ... 1] = { PIE_USER_TEMPLATE + 1, PIE_USER_TEMPLATE + 2, 3 },
+};
+
 const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.cls_flower = true,
 	.spm_tells_lag_members = true,
@@ -1453,6 +1564,11 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL838X_PREFIX_FIRST, 0), PIE_L3_RULES },
 	},
 	.group_blocks = RTL838X_GATE_FIRST,
+	.flow_first = PIE_ROW(RTL838X_FLOW_FIRST, 0),
+	.flow6_first = PIE_ROW(RTL838X_FLOW_FIRST, 0),
+	.flow_end = PIE_ROW(RTL838X_GATE_FIRST, 0),
+	.flow_templates = rtl838x_flow_templates[0],
+	.blk_group_ctrl = RTL838X_ACL_BLK_GROUP_CTRL,
 	.n_blocks = ARRAY_SIZE(rtl838x_block_templates),
 	.tc_blocks = RTL838X_GATE_FIRST,
 	.templates = rtl838x_templates[0],
@@ -1480,17 +1596,18 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 
 /* RTL839X */
 
-/* Blocks 0..3 are for ingress tc, 4 for the tag gate. The two temporary
- * traps must precede all route rules and have independent lookup bits.
- * Keep all four prefix blocks and move the ingress/egress boundary by two.
- * The CPU tag decoder treats the traps as L3, just like the prefix rules.
+/* Blocks 0..3 are for ingress tc, 4 and 5 for IPv4 and IPv6 flows, 6 for the tag
+ * gate. The two temporary traps must precede all route rules and have independent
+ * lookup bits. Keep all four prefix blocks and move the ingress/egress boundary by
+ * four. The CPU tag decoder treats the traps as L3, just like the prefix rules.
  */
 #define RTL839X_HOLD_FIRST	(RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE)
 #define RTL839X_GATE_FIRST	(RTL839X_HOLD_FIRST - 1)
+#define RTL839X_FLOW_FIRST	(RTL839X_GATE_FIRST - 2)
 #define RTL839X_PREFIX_FIRST	(RTL839X_HOLD_FIRST + 2)
 #define RTL839X_PIE_CUTLINE	(RTL839X_PREFIX_FIRST + PIE_L3_RULES / PIE_BLOCK_SIZE)
 
-/* Templates 0-4 are predefined in the SoC; otto_pie_839x_init() sets up user template 5 */
+/* Templates 0-4 are predefined in the SoC; otto_pie_839x_init() sets up the others */
 static const u8 rtl839x_templates[][N_FIXED_FIELDS] = {
 	{
 		PIE_FIELD_SPM0, PIE_FIELD_SPM1, PIE_FIELD_ITAG, PIE_FIELD_SMAC0,
@@ -1520,11 +1637,15 @@ static const u8 rtl839x_templates[][N_FIXED_FIELDS] = {
 		PIE_FIELD_DIP4, PIE_FIELD_DIP5, PIE_FIELD_DIP6, PIE_FIELD_DIP7,
 		PIE_FIELD_SPM0, PIE_FIELD_SPM1, PIE_FIELD_SPM2, PIE_FIELD_SPM3,
 	},
+	PIE_83XX_FLOW4_TEMPLATE,
+	PIE_83XX_FLOW6_TEMPLATE,
 };
 
-/* What the SoC calls the fields of user template 5 */
-static const u8 rtl839x_user_template[N_FIXED_FIELDS] = {
-	17, 18, 56, 57, 58, 59, 60, 61, 1, 2, 3, 4,
+/* What the SoC calls the fields of the user templates (SDK dal_cypress_template_field_list) */
+static const u8 rtl839x_user_templates[PIE_83XX_USER_TEMPLATES][N_FIXED_FIELDS] = {
+	{ 17, 18, 56, 57, 58, 59, 60, 61, 1, 2, 3, 4 },
+	{ 15, 16, 17, 18, 19, 21, 22, 24, 14, 23, 13, 11 },
+	{ 15, 16, 35, 36, 37, 38, 39, 40, 14, 23, 13, 11 },
 };
 
 static void otto_pie_839x_read_fixed_fields(u32 r[], struct pie_rule *pr)
@@ -1701,12 +1822,10 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 	if (err)
 		return err;
 
-	err = otto_pie_user_template_write(priv, RTL839X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
-					   rtl839x_user_template);
-	if (err) {
-		dev_err(priv->dev, "PIE user template %d not set up\n", PIE_USER_TEMPLATE);
+	err = otto_pie_83xx_user_templates_init(priv, RTL839X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
+						rtl839x_user_templates);
+	if (err)
 		return err;
-	}
 
 	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
 	otto_pie_regions_reserve(priv);
@@ -1715,14 +1834,15 @@ static int otto_pie_839x_init(struct otto_dsa_priv *priv)
 }
 
 static const u8 rtl839x_block_templates[][2] = {
-	/* tc, then the tag gate */
-	[0 ... RTL839X_GATE_FIRST - 1] = { 2, 3 },
+	/* tc, the flows, then the tag gate */
+	[0 ... RTL839X_FLOW_FIRST - 1] = { 2, 3 },
+	[RTL839X_FLOW_FIRST] = { PIE_USER_TEMPLATE + 1, PIE_USER_TEMPLATE + 1 },
+	[RTL839X_FLOW_FIRST + 1] = { PIE_USER_TEMPLATE + 2, 3 },
 	[RTL839X_GATE_FIRST] = { 0, 0 },
 	/* The holds and the route rules use identical match fields. */
 	[RTL839X_HOLD_FIRST ... RTL839X_PIE_CUTLINE - 1] = { PIE_USER_TEMPLATE, PIE_USER_TEMPLATE },
 	/* Egress */
-	[RTL839X_PIE_CUTLINE ... 11] = { 0, 1 },
-	[12 ... 17] = { 2, 3 },
+	[RTL839X_PIE_CUTLINE ... 17] = { 2, 3 },
 };
 
 const struct otto_pie_cfg otto_pie_839x_cfg = {
@@ -1736,8 +1856,12 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL839X_PREFIX_FIRST, 0), PIE_L3_RULES },
 	},
 	.group_blocks = 1,
+	.flow_first = PIE_ROW(RTL839X_FLOW_FIRST, 0),
+	.flow6_first = PIE_ROW(RTL839X_FLOW_FIRST + 1, 0),
+	.flow_end = PIE_ROW(RTL839X_GATE_FIRST, 0),
+	.flow_templates = rtl839x_block_templates[RTL839X_FLOW_FIRST],
 	.n_blocks = ARRAY_SIZE(rtl839x_block_templates),
-	.tc_blocks = RTL839X_GATE_FIRST,
+	.tc_blocks = RTL839X_FLOW_FIRST,
 	.templates = rtl839x_templates[0],
 	.n_fields = ARRAY_SIZE(rtl839x_templates[0]),
 	.blk_tmplte_ctrl = RTL839X_ACL_BLK_TMPLTE_CTRL(0),

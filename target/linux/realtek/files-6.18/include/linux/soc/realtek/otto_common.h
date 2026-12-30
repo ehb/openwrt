@@ -3,7 +3,7 @@
 #ifndef _OTTO_COMMON_H
 #define _OTTO_COMMON_H
 
-#define RTL839X_PIE_L3_FIRST	640
+#define RTL839X_PIE_L3_FIRST	896
 
 struct net_device;
 struct sk_buff;

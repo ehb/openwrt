@@ -86,6 +86,8 @@ struct otto_pie_cfg {
 	u32 blk_tmplte_ctrl;	/* register of block 0 that selects its templates */
 	const u8 *block_templates;	/* n_blocks times block_n_templates numbers of templates */
 	int block_n_templates;	/* templates a block selects */
+	const u8 *flow_templates;	/* the same for each block that flow offload reserves */
+	u32 blk_group_ctrl;	/* register that joins a block with the next one, 0 for none */
 	int tmplte_bits;	/* bits per template in that register */
 	enum otto_table_id table;	/* the rows */
 	int entry_words;	/* 32 bit words of a row */
@@ -156,6 +158,8 @@ bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, i
 int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int idx);
 int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows);
 void otto_pie_tc_status(struct otto_dsa_priv *priv, struct otto_pie_tc_status *status);
+int otto_pie_83xx_flow_reserve(struct otto_dsa_priv *priv);
+int otto_pie_83xx_flow_release(struct otto_dsa_priv *priv);
 int otto_pie_930x_flow_reserve(struct otto_dsa_priv *priv);
 void otto_pie_930x_flow_release(struct otto_dsa_priv *priv);
 int otto_pie_930x_flow_init(struct otto_dsa_priv *priv);
