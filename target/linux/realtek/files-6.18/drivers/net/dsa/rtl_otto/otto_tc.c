@@ -1816,6 +1816,7 @@ static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *f
 {
 	int first = otto_tc_lblock_pick(priv, flow);
 	int end = first + priv->pie->group_blocks * PIE_BLOCK_SIZE;
+	bool split = priv->pie->flow_first > first && priv->pie->flow_first < end;
 	u8 types = otto_tc_flow_types(flow);
 	int err = -ENOSPC;
 
@@ -1830,9 +1831,9 @@ static int otto_tc_flow_place(struct otto_dsa_priv *priv, struct rtl83xx_flow *f
 	}
 
 	otto_tc_flow_mask_seq(priv, flow);
-	if (priv->pie->flow_first)
+	if (split)
 		err = otto_tc_flow_room(priv, flow, first, priv->pie->flow_first, 0xf);
-	if (priv->pie->flow_first && err == -ENOSPC)
+	if (split && err == -ENOSPC)
 		err = otto_tc_flow_room(priv, flow, first, priv->pie->flow_first, types);
 	if (err == -ENOSPC)
 		err = otto_tc_flow_room(priv, flow, first, end, 0xf);
