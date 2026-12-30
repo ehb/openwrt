@@ -140,6 +140,7 @@ struct otto_dsa_port {
 	u16 pie_rules;
 	u16 tc_rules;		/* those of pie_rules that come from tc, not from nft */
 	u16 pie_bcast;
+	u16 vlan_rules;		/* those of pie_rules with "vlan modify" */
 	u8 ingress_mirrors;
 	u32 ets_handle;
 	u16 ets_children;
@@ -516,8 +517,10 @@ struct otto_dsa_priv {
 	bool tc_initialized;
 	struct dentry *tc_debugfs;
 	struct mutex tc_flow_lock;	/* Serializes tc flower add/del/stats */
-	struct list_head tc_redirects;	/* under tc_flow_lock, see otto_tc_redirects_update() */
+	struct list_head tc_redirects;	/* under tc_flow_lock, see otto_tc_ports_changed() */
+	struct list_head tc_vlans;	/* the same for those with "vlan modify" */
 	struct delayed_work tc_ports_work;
+	u64 tc_vlan_ports;		/* changes under RTNL and reg_mutex, see otto_tc_vlan_ports() */
 	struct list_head tc_flows;	/* flower rules with a PIE entry, under tc_flow_lock */
 	struct otto_pie_range pie_ranges[OTTO_PIE_RANGES];	/* under tc_flow_lock */
 	struct otto_meter meters[OTTO_METERS];

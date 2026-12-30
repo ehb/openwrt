@@ -488,7 +488,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 
 	mutex_unlock(&priv->reg_mutex);
 	otto_l3_bridge_changed(priv);
-	otto_tc_redirects_update(priv, 0);
+	otto_tc_ports_changed(priv, 0);
 
 	return 0;
 }
@@ -500,7 +500,7 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 
 	pr_debug("%s %x: %d", __func__, (u32)priv, port);
 
-	otto_tc_redirects_update(priv, BIT_ULL(port));
+	otto_tc_ports_changed(priv, BIT_ULL(port));
 	mutex_lock(&priv->reg_mutex);
 
 	otto_dsa_update_port_member(priv, port, bridge.dev, false);
@@ -571,6 +571,7 @@ void otto_dsa_vlans_changed(struct otto_dsa_priv *priv)
 	otto_l3_bridge_changed(priv);
 	otto_l3_isolation_changed(priv);
 	otto_fdb_vlan_macs_changed(priv);
+	otto_tc_vlans_changed(priv);
 }
 
 void otto_dsa_isolation_changed(struct otto_dsa_priv *priv)
@@ -733,13 +734,13 @@ static int otto_dsa_port_bridge_flags(struct dsa_switch *ds, int port,
 		struct net_device *bridge_dev = dsa_port_bridge_dev_get(dp);
 
 		if (cached_flags & BR_ISOLATED)
-			otto_tc_redirects_update(priv, BIT_ULL(port));
+			otto_tc_ports_changed(priv, BIT_ULL(port));
 		mutex_lock(&priv->reg_mutex);
 		priv->ports[port].hairpin = !!(cached_flags & BR_HAIRPIN_MODE);
 		priv->ports[port].isolated = !!(cached_flags & BR_ISOLATED);
 		otto_dsa_update_port_member(priv, port, bridge_dev, true);
 		mutex_unlock(&priv->reg_mutex);
-		otto_tc_redirects_update(priv, 0);
+		otto_tc_ports_changed(priv, 0);
 	}
 
 	return 0;
@@ -752,14 +753,13 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 	struct otto_dsa_priv *priv = ds->priv;
 	int err;
 
+	otto_tc_ports_changed(priv, BIT_ULL(port));
 	err = otto_vlan_port_filtering(ds, port, vlan_filtering, extack);
-	if (err)
-		return err;
+	if (!err)
+		otto_dsa_vlans_changed(priv);
+	otto_tc_ports_changed(priv, 0);
 
-	otto_dsa_vlans_changed(priv);
-	otto_tc_redirects_update(priv, 0);
-
-	return 0;
+	return err;
 }
 
 static int otto_dsa_port_lag_join(struct dsa_switch *ds, int port, struct dsa_lag lag,

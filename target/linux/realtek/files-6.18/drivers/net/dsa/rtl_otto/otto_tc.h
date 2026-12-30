@@ -24,6 +24,7 @@ struct otto_tc_cfg {
 	int sflow_ctrl;
 	bool act_priority;	/* skbedit priority in flower rules */
 	bool act_dscp;		/* pedit of the DSCP in flower rules */
+	bool act_vlan;		/* vlan modify in flower rules */
 
 	int (*egress_shaper_set)(struct otto_dsa_priv *priv, int port, int queue,
 				 u64 rate_bytes_ps, u32 burst);
@@ -49,7 +50,9 @@ extern const struct otto_tc_cfg otto_tc_931x_cfg;
 
 int otto_tc_init(struct otto_dsa_priv *priv);
 void otto_tc_cleanup(struct otto_dsa_priv *priv);
-void otto_tc_redirects_update(struct otto_dsa_priv *priv, u64 leaving);
+void otto_tc_ports_changed(struct otto_dsa_priv *priv, u64 leaving);
+void otto_tc_vlans_changed(struct otto_dsa_priv *priv);
+u64 otto_tc_vlan_ports(struct otto_dsa_priv *priv);
 
 int otto_tc_port_policer_add(struct dsa_switch *ds, int port,
 			     const struct flow_action_police *police,

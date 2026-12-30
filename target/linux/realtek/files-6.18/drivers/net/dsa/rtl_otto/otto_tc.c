@@ -39,6 +39,7 @@ struct rtl83xx_flow {
 	struct rhash_head node;
 	struct rcu_head rcu_head;
 	struct list_head redirect;	/* in tc_redirects, empty if it is none */
+	struct list_head vlan;		/* in tc_vlans, empty without "vlan modify" */
 	bool stale;			/* the last write failed, the switch may have the old rule */
 	struct list_head list;
 	struct list_head move;
@@ -621,6 +622,17 @@ static int otto_tc_validate_flow_actions(struct otto_dsa_priv *priv, struct flow
 				return -EOPNOTSUPP;
 			}
 			break;
+		case FLOW_ACTION_VLAN_MANGLE:
+			if (!priv->tc->act_vlan) {
+				NL_SET_ERR_MSG_MOD(extack,
+						   "vlan modify not supported on this switch");
+				return -EOPNOTSUPP;
+			}
+			if (act->vlan.proto != htons(ETH_P_8021Q) || act->vlan.prio) {
+				NL_SET_ERR_MSG_MOD(extack, "vlan modify: only the id of 802.1Q");
+				return -EOPNOTSUPP;
+			}
+			break;
 		case FLOW_ACTION_MANGLE:
 			if (!priv->tc->act_dscp) {
 				NL_SET_ERR_MSG_MOD(extack, "pedit not supported on this switch");
@@ -739,6 +751,38 @@ static int otto_tc_police_mtu_check(struct otto_dsa_priv *priv, int port, u32 mt
 	return -EOPNOTSUPP;
 }
 
+static int otto_tc_vlan_parse(struct otto_dsa_priv *priv, struct flow_cls_offload *f,
+			      const struct flow_action_entry *act, struct rtl83xx_flow *flow)
+{
+	/* Linux leaves frames without a tag alone */
+	if (!flow->rule.key.itag_exist) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "vlan modify: only in a rule for 802.1Q");
+		return -EOPNOTSUPP;
+	}
+
+	/* Linux would mirror a trapped frame a second time */
+	if (flow->rule.mir_sel) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "vlan modify: not with mirror");
+		return -EOPNOTSUPP;
+	}
+
+	/* The CPU gets each frame with the tag it came with, and Linux applies the rule to it */
+	if (f->common.skip_sw) {
+		NL_SET_ERR_MSG_MOD(f->common.extack, "vlan modify: not with skip_sw");
+		return -EOPNOTSUPP;
+	}
+
+	if (flow->unmatched)
+		return 0;
+
+	flow->rule.ivid_act = PIE_ACT_VID_ASSIGN;
+	flow->rule.ivid_data = act->vlan.vid;
+	if (list_empty(&flow->vlan))
+		list_add(&flow->vlan, &priv->tc_vlans);
+
+	return 0;
+}
+
 static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload *f,
 			    struct rtl83xx_flow *flow, int ingress_port)
 {
@@ -778,6 +822,12 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 			break;
 
 		case FLOW_ACTION_VLAN_POP:
+			break;
+
+		case FLOW_ACTION_VLAN_MANGLE:
+			err = otto_tc_vlan_parse(priv, f, act, flow);
+			if (err)
+				return err;
 			break;
 
 		case FLOW_ACTION_ACCEPT:
@@ -885,8 +935,8 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	}
 
 	/* An entry holds the data of four actions, and one of them is the counter */
-	if (flow->rule.mir_sel && flow->rule.meter_sel && flow->rule.nopri_sel &&
-	    flow->rule.rmk_sel) {
+	if (flow->rule.mir_sel + flow->rule.meter_sel + flow->rule.nopri_sel +
+	    flow->rule.rmk_sel + !list_empty(&flow->vlan) > 3) {
 		NL_SET_ERR_MSG_MOD(f->common.extack, "too many actions in one rule");
 		return -EOPNOTSUPP;
 	}
@@ -921,6 +971,35 @@ static void otto_tc_redirect_set(struct otto_dsa_priv *priv, struct pie_rule *pr
 	pr->mir_sel = !forward;
 }
 
+/* With "vlan modify" the switch looks up, learns, filters and sends the frame in the new
+ * VLAN. That is what Linux does only if the bridge of the port filters VLANs, looks up the
+ * frames of the port by their tag, and has the new VLAN in its own VID. Those from
+ * OTTO_VLAN_RSV_START on stand for other VLANs. Else the rule traps the frame, and Linux does it.
+ */
+static bool otto_tc_vlan_assigns(struct otto_dsa_priv *priv, const struct rtl83xx_flow *flow,
+				 u64 leaving)
+{
+	const struct otto_dsa_port *p = &priv->ports[flow->rule.key.spn];
+	struct dsa_port *dp = dsa_to_port(priv->ds, flow->rule.key.spn);
+	u16 vid = flow->rule.ivid_data;
+
+	guard(mutex)(&priv->reg_mutex);
+
+	return vid < OTTO_VLAN_RSV_START && p->bridge_dev && p->vlan_filtering && !p->qinq &&
+	       !(BIT_ULL(flow->rule.key.spn) & (leaving | priv->outer_ports)) &&
+	       otto_vlan_bridge_vid(priv, dsa_port_bridge_num_get(dp), vid) == vid;
+}
+
+static void otto_tc_vlan_set(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow, bool assign)
+{
+	flow->rule.ivid_sel = assign;
+	flow->rule.fwd_sel = !assign;
+	flow->rule.fwd_data = priv->r->cpu_port;
+	flow->rule.fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+	otto_tc_flow_bypass_all(flow);
+	flow->rule.bypass_sel = !assign;
+}
+
 static void otto_tc_flow_rewrite(struct otto_dsa_priv *priv, struct rtl83xx_flow *flow)
 {
 	int err = otto_pie_rule_update(priv, &flow->rule);
@@ -933,11 +1012,41 @@ static void otto_tc_flow_rewrite(struct otto_dsa_priv *priv, struct rtl83xx_flow
 	queue_delayed_work(priv->wq, &priv->tc_ports_work, 5 * HZ);
 }
 
-/* The ports a port may send to, or its VLAN filtering, have changed: write the redirects
- * again that have to take the other way now. Before a port in @leaving loses its bridge or
- * is isolated, so that no frame gets lost in between.
+/* The VIDs the switch keeps the VLANs of a bridge in have changed. The caller may hold reg_mutex,
+ * but has RTNL, as those have that add or delete such a rule.
  */
-void otto_tc_redirects_update(struct otto_dsa_priv *priv, u64 leaving)
+void otto_tc_vlans_changed(struct otto_dsa_priv *priv)
+{
+	if (priv->tc_vlan_ports)
+		mod_delayed_work(priv->wq, &priv->tc_ports_work, 0);
+}
+
+/* The ports with such a rule. The rules of the L3 routes see the old VLAN of a frame, so they
+ * have to leave it to the CPU.
+ */
+u64 otto_tc_vlan_ports(struct otto_dsa_priv *priv)
+{
+	guard(mutex)(&priv->reg_mutex);
+
+	return priv->tc_vlan_ports;
+}
+
+static void otto_tc_vlan_port_set(struct otto_dsa_priv *priv, int port, bool on)
+{
+	scoped_guard(mutex, &priv->reg_mutex) {
+		if (on)
+			priv->tc_vlan_ports |= BIT_ULL(port);
+		else
+			priv->tc_vlan_ports &= ~BIT_ULL(port);
+	}
+	otto_dsa_isolation_changed(priv);
+}
+
+/* The ports a port may send to, or its VLAN filtering, have changed: write the rules again
+ * that have to do their work in another way now. Before a port in @leaving loses its bridge
+ * or is isolated, so that no frame gets lost in between.
+ */
+void otto_tc_ports_changed(struct otto_dsa_priv *priv, u64 leaving)
 {
 	struct rtl83xx_flow *flow;
 
@@ -945,6 +1054,16 @@ void otto_tc_redirects_update(struct otto_dsa_priv *priv, u64 leaving)
 		return;
 
 	guard(mutex)(&priv->tc_flow_lock);
+
+	list_for_each_entry(flow, &priv->tc_vlans, vlan) {
+		bool assign = otto_tc_vlan_assigns(priv, flow, leaving);
+
+		if (assign == flow->rule.ivid_sel && !flow->stale)
+			continue;
+
+		otto_tc_vlan_set(priv, flow, assign);
+		otto_tc_flow_rewrite(priv, flow);
+	}
 
 	list_for_each_entry(flow, &priv->tc_redirects, redirect) {
 		bool forward = otto_tc_redirect_forwards(priv, flow, leaving);
@@ -964,7 +1083,7 @@ static void otto_tc_ports_work(struct work_struct *work)
 
 	/* The bridge of a port changes under RTNL */
 	rtnl_lock();
-	otto_tc_redirects_update(priv, 0);
+	otto_tc_ports_changed(priv, 0);
 	rtnl_unlock();
 }
 
@@ -1337,6 +1456,7 @@ int otto_tc_init(struct otto_dsa_priv *priv)
 
 	mutex_init(&priv->tc_flow_lock);
 	INIT_LIST_HEAD(&priv->tc_redirects);
+	INIT_LIST_HEAD(&priv->tc_vlans);
 	INIT_DELAYED_WORK(&priv->tc_ports_work, otto_tc_ports_work);
 	INIT_LIST_HEAD(&priv->tc_flows);
 	INIT_DELAYED_WORK(&priv->drops_work, otto_tc_drops_poll);
@@ -1851,6 +1971,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 	/* kzalloc() leaves this at 0, a valid counter id; -1 means "none". */
 	flow->rule.packet_cntr = -1;
 	INIT_LIST_HEAD(&flow->redirect);
+	INIT_LIST_HEAD(&flow->vlan);
 
 	err = rhashtable_insert_fast(&priv->tc_ht, &flow->node, tc_ht_params);
 	if (err) {
@@ -1886,6 +2007,8 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 
 	if (!list_empty(&flow->redirect))
 		otto_tc_redirect_set(priv, &flow->rule, otto_tc_redirect_forwards(priv, flow, 0));
+	if (!list_empty(&flow->vlan))
+		otto_tc_vlan_set(priv, flow, otto_tc_vlan_assigns(priv, flow, 0));
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
 	 * counter is implied by the rule: otto_tc_flow_install() sets it. That range
@@ -1912,6 +2035,8 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 
 	if (flow->may_match_bcast)
 		p->pie_bcast++;
+	if (!list_empty(&flow->vlan) && !p->vlan_rules++)
+		otto_tc_vlan_port_set(priv, ingress_port, true);
 	dev_dbg(priv->dev, "using PIE rule counter %d\n", flow->rule.packet_cntr);
 	p->pie_rules++;
 	if (flow->mask)
@@ -1922,6 +2047,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 
 out_remove:
 	rhashtable_remove_fast(&priv->tc_ht, &flow->node, tc_ht_params);
+	list_del(&flow->vlan);
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	otto_pie_range_put(priv, flow->rule.field_range_check_m);
 	otto_tc_flow_mirror_put(priv, flow);
@@ -1976,6 +2102,9 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv, int port,
 			priv->ports[flow->rule.key.spn].tc_rules--;
 		if (flow->may_match_bcast)
 			priv->ports[flow->rule.key.spn].pie_bcast--;
+		if (!list_empty(&flow->vlan) && !--priv->ports[flow->rule.key.spn].vlan_rules)
+			otto_tc_vlan_port_set(priv, flow->rule.key.spn, false);
+		list_del(&flow->vlan);
 		otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 		otto_pie_range_put(priv, flow->rule.field_range_check_m);
 		otto_tc_flow_mirror_put(priv, flow);
@@ -3427,6 +3556,7 @@ const struct otto_tc_cfg otto_tc_838x_cfg = {
 	.max_policer_rate = RTL838X_IGR_BWCTRL_PORT_RATE_CTRL_MAX,
 	.act_priority = true,
 	.act_dscp = true,
+	.act_vlan = true,
 
 	.egress_shaper_set = otto_tc_838x_egress_shaper_set,
 	.port_policer_set = otto_tc_838x_port_policer_set,

@@ -26,6 +26,7 @@
 #include "otto_l3pie.h"
 #include "otto_pie.h"
 #include "otto_stats.h"
+#include "otto_tc.h"
 
 /* FIB acknowledgements may precede the ordered worker by an entire batch.
  * Trap the affected family before returning from the notifier. Updating a
@@ -460,16 +461,18 @@ static unsigned int otto_l3_dev_mtu(const struct net_device *dev, bool ipv6)
 }
 
 /* The ingress ports whose packets a route leaves to the CPU: those isolation
- * would drop the routed frame from, and those with a larger MTU than the device
- * the route goes out of. The switch forwards a packet whatever its size, where
- * Linux fragments it or answers that it is too big. A host that sends more than
- * the MTU of its port is not caught: the switch has one length limit for all
- * ports, which fits the largest MTU of them.
+ * would drop the routed frame from, those with a tc rule that changes the VLAN,
+ * and those with a larger MTU than the device the route goes out of. The switch
+ * forwards a packet whatever its size, where Linux fragments it or answers that
+ * it is too big. A host that sends more than the MTU of its port is not caught:
+ * the switch has one length limit for all ports, which fits the largest MTU of
+ * them.
  */
 static u64 otto_l3pie_ingress_blocked(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *r)
 {
 	u64 blocked = otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.fdb.port) |
-		      otto_vlan_route_blocked(ctrl->priv, r->nh.fdb.port, r->nh.fdb.rvid);
+		      otto_vlan_route_blocked(ctrl->priv, r->nh.fdb.port, r->nh.fdb.rvid) |
+		      otto_tc_vlan_ports(ctrl->priv);
 	const struct net_device *dev;
 	struct dsa_port *dp;
 	unsigned int mtu;
