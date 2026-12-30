@@ -123,6 +123,8 @@ u32 otto_vlan_users(struct otto_dsa_priv *priv, u16 vid);
 u16 otto_vlan_user_vid(struct otto_dsa_priv *priv, u16 hw_vid);
 u16 otto_vlan_db_vid(struct otto_dsa_priv *priv, const struct dsa_db *db, u16 vid);
 int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev);
+int otto_vlan_port_l3_vid(struct otto_dsa_priv *priv, int port, u16 vid);
+u16 otto_vlan_port_inner_pvid(struct otto_dsa_priv *priv, int port);
 u64 otto_vlan_route_blocked(struct otto_dsa_priv *priv, int port, u16 vid);
 int otto_vlan_bridge_vid_get(struct otto_dsa_priv *priv, unsigned int num,
 			     struct netlink_ext_ack *extack);

@@ -494,19 +494,26 @@ static unsigned int otto_l3_dev_mtu(const struct net_device *dev, bool ipv6)
 	return idev ? min_t(unsigned int, mtu, READ_ONCE(idev->cnf.mtu6)) : mtu;
 }
 
-/* The ingress ports whose packets a route leaves to the CPU: those isolation
- * would drop the routed frame from, those with a tc rule that changes the VLAN,
- * and those with a larger MTU than the device the route goes out of. The switch
- * forwards a packet whatever its size, where Linux fragments it or answers that
- * it is too big. A host that sends more than the MTU of its port is not caught:
- * the switch has one length limit for all ports, which fits the largest MTU of
- * them.
+/* The ingress ports whose packets the switch must not route to a station behind
+ * @port in VLAN @vid: those isolation would drop the routed frame from, those whose
+ * frames would keep their tag, and those with a tc rule that changes the VLAN.
+ */
+static u64 otto_l3pie_egress_blocked(struct otto_dsa_priv *priv, int port, u16 vid)
+{
+	return otto_iso_83xx_ingress_blocked(priv, port) |
+	       otto_vlan_route_blocked(priv, port, vid) | otto_tc_vlan_ports(priv);
+}
+
+/* The ingress ports whose packets a route leaves to the CPU: those the switch must
+ * not route to its gateway from, and those with a larger MTU than the device the
+ * route goes out of. The switch forwards a packet whatever its size, where Linux
+ * fragments it or answers that it is too big. A host that sends more than the MTU
+ * of its port is not caught: the switch has one length limit for all ports, which
+ * fits the largest MTU of them.
  */
 static u64 otto_l3pie_ingress_blocked(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *r)
 {
-	u64 blocked = otto_iso_83xx_ingress_blocked(ctrl->priv, r->nh.fdb.port) |
-		      otto_vlan_route_blocked(ctrl->priv, r->nh.fdb.port, r->nh.fdb.rvid) |
-		      otto_tc_vlan_ports(ctrl->priv);
+	u64 blocked = otto_l3pie_egress_blocked(ctrl->priv, r->nh.fdb.port, r->nh.fdb.rvid);
 	const struct net_device *dev;
 	struct dsa_port *dp;
 	unsigned int mtu;
@@ -1444,8 +1451,7 @@ static int otto_l3pie_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l
 	if (err)
 		return err;
 
-	/* Port isolation drops routed frames as well */
-	if (otto_iso_83xx_ingress_blocked(priv, port) & BIT_ULL(in_port))
+	if (otto_l3pie_egress_blocked(priv, port, vid) & BIT_ULL(in_port))
 		return -EOPNOTSUPP;
 
 	guard(mutex)(&ctrl->resource_lock);

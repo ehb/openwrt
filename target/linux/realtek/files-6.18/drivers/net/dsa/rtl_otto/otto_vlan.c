@@ -198,6 +198,17 @@ u16 otto_vlan_db_vid(struct otto_dsa_priv *priv, const struct dsa_db *db, u16 vi
 	return db->type == DSA_DB_BRIDGE ? otto_vlan_bridge_vid(priv, db->bridge.num, vid) : vid;
 }
 
+/* A routed frame would leave with the tag of a VID of the pool, or without one */
+static int otto_vlan_bridge_l3_vid(struct otto_dsa_priv *priv, unsigned int num, u16 vid)
+{
+	vid = otto_vlan_bridge_vid(priv, num, vid);
+	if (vid >= OTTO_VLAN_RSV_START &&
+	    test_bit(vid - OTTO_VLAN_RSV_START, &priv->split_tagged))
+		return -EOPNOTSUPP;
+
+	return vid;
+}
+
 /*
  * The VID the switch learns and forwards the frames routed through @dev in,
  * for the gateway's next hop entry: that of a VLAN upper, the reserved VID of
@@ -238,16 +249,39 @@ int otto_vlan_l3_vid(struct otto_dsa_priv *priv, const struct net_device *dev)
 		if (br_vlan_enabled(lower) != !!vid)
 			return -EOPNOTSUPP;
 
-		/* A routed frame would leave with the tag of that VID, or without one */
-		vid = otto_vlan_bridge_vid(priv, num, vid);
-		if (vid >= OTTO_VLAN_RSV_START &&
-		    test_bit(vid - OTTO_VLAN_RSV_START, &priv->split_tagged))
-			return -EOPNOTSUPP;
-
-		return vid;
+		return otto_vlan_bridge_l3_vid(priv, num, vid);
 	}
 
 	return -EOPNOTSUPP;
+}
+
+/*
+ * The same for frames that leave by @port with a tag of VLAN @vid, or without one for 0. A VLAN
+ * device of a port shares the tag with the bridge of the port, but not the stations. Under RTNL.
+ */
+int otto_vlan_port_l3_vid(struct otto_dsa_priv *priv, int port, u16 vid)
+{
+	struct otto_dsa_port *p = &priv->ports[port];
+	struct net_device *upper;
+	struct list_head *iter;
+
+	if (vid >= OTTO_VLAN_RSV_START)
+		return -EOPNOTSUPP;
+
+	if (!p->bridge_dev)
+		return vid;
+
+	netdev_for_each_upper_dev_rcu(dsa_to_port(priv->ds, port)->user, upper, iter)
+		if (vid && is_vlan_dev(upper) && vlan_dev_vlan_id(upper) == vid)
+			return -EOPNOTSUPP;
+
+	if (!vid && p->vlan_filtering)
+		vid = p->pvid;
+
+	if (p->vlan_filtering != !!vid)
+		return -EOPNOTSUPP;
+
+	return otto_vlan_bridge_l3_vid(priv, p->bridge_num, vid);
 }
 
 static bool otto_vlan_port_unaware(struct otto_dsa_priv *priv, int port)
@@ -319,6 +353,22 @@ static void otto_vlan_port_set_unaware_vid(struct otto_dsa_priv *priv, int port,
 }
 
 /*
+ * The inner VID of a frame that comes in at @port without a tag, or of any frame if the port does
+ * not filter VLANs. With a rule for its outer VID it keeps the VID of the user as the inner one.
+ */
+u16 otto_vlan_port_inner_pvid(struct otto_dsa_priv *priv, int port)
+{
+	bool unaware = otto_vlan_port_unaware(priv, port);
+	u16 pvid = unaware ? 0 : priv->ports[port].pvid;
+
+	if (otto_vlan_port_outer(priv, port) || (!pvid && !(unaware && priv->ports[port].bridged)))
+		return pvid;
+
+	return otto_vlan_bridge_vid(priv, dsa_port_bridge_num_get(dsa_to_port(priv->ds, port)),
+				    pvid);
+}
+
+/*
  * Bring the hardware in line with the PVID and the bridge state of the port.
  * The PVID only counts with VLAN filtering. Without it, a port puts all frames,
  * tagged or not, into the reserved VID of its bridge, or into VID 0 if it has
@@ -326,16 +376,10 @@ static void otto_vlan_port_set_unaware_vid(struct otto_dsa_priv *priv, int port,
  */
 void otto_vlan_port_commit_pvid(struct otto_dsa_priv *priv, int port)
 {
-	struct dsa_port *dp = dsa_to_port(priv->ds, port);
 	bool unaware = otto_vlan_port_unaware(priv, port);
-	unsigned int num = dsa_port_bridge_num_get(dp);
+	u16 pvid = otto_vlan_port_inner_pvid(priv, port);
 	bool outer = otto_vlan_port_outer(priv, port);
-	u16 pvid;
 
-	/* With a rule for its outer VID a frame keeps the VID of the user as the inner one */
-	pvid = unaware ? 0 : priv->ports[port].pvid;
-	if (!outer && (pvid || (unaware && priv->ports[port].bridged)))
-		pvid = otto_vlan_bridge_vid(priv, num, pvid);
 	otto_vlan_port_set_unaware_vid(priv, port, unaware ? pvid : 0);
 
 	/* The PVID in the register is the outer VID as well, except with @outer */

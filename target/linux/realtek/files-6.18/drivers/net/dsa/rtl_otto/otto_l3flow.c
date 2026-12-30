@@ -25,6 +25,7 @@
 #include "otto_l2.h"
 #include "otto_l3.h"
 #include "otto_pie.h"
+#include "otto_vlan.h"
 
 enum otto_l3flow_remove_reason {
 	OTTO_L3FLOW_CONNTRACK,
@@ -435,7 +436,7 @@ static int otto_l3flow_parse_addresses(struct net *net, struct flow_rule *rule,
 
 static int otto_l3flow_parse(struct otto_l3flow_block *block, struct flow_cls_offload *cls,
 			     struct otto_l3flow *flow, int *out_port, u16 *out_vid,
-			     u8 *eth)
+			     int *out_hw_vid, u8 *eth)
 {
 	struct otto_dsa_priv *priv = block->ctrl->priv;
 	struct flow_rule *rule = flow_cls_offload_flow_rule(cls);
@@ -527,8 +528,9 @@ static int otto_l3flow_parse(struct otto_l3flow_block *block, struct flow_cls_of
 		return -EOPNOTSUPP;
 	}
 
-	/* The VID match is the classified inner VID; tag presence keeps an
-	 * untagged flow from admitting tagged packets in a different domain.
+	/* The VID match is the classified inner VID, which without a tag is the one
+	 * the switch has for the VLAN of the bridge; tag presence keeps an untagged
+	 * flow from admitting tagged packets in a different domain.
 	 */
 	flow->rule.itag_m = VLAN_VID_MASK;
 	flow->rule.mask.itag_exist = true;
@@ -542,10 +544,14 @@ static int otto_l3flow_parse(struct otto_l3flow_block *block, struct flow_cls_of
 		    vlan.mask->vlan_tpid != htons(U16_MAX) ||
 		    vlan.key->vlan_tpid != htons(ETH_P_8021Q) || !vlan.key->vlan_id)
 			return -EOPNOTSUPP;
+		/* Without VLAN filtering the tagged frames are in the VID of the bridge */
+		if (priv->ports[in_port].bridge_dev && !priv->ports[in_port].vlan_filtering)
+			return -EOPNOTSUPP;
 		flow->rule.itag = vlan.key->vlan_id;
 		flow->rule.key.itag_exist = true;
 	} else {
-		flow->rule.itag = priv->ports[in_port].pvid;
+		scoped_guard(mutex, &priv->reg_mutex)
+			flow->rule.itag = otto_vlan_port_inner_pvid(priv, in_port);
 	}
 
 	*out_vid = 0;
@@ -590,6 +596,9 @@ static int otto_l3flow_parse(struct otto_l3flow_block *block, struct flow_cls_of
 			return -EOPNOTSUPP;
 
 	*out_port = dsa_port_from_netdev(outdev)->index;
+	*out_hw_vid = otto_vlan_port_l3_vid(priv, *out_port, *out_vid);
+	if (*out_hw_vid < 0)
+		return *out_hw_vid;
 	if (!push)
 		*out_vid = priv->ports[*out_port].pvid;
 	if (!otto_l3flow_path_supported(indev) || !otto_l3flow_path_supported(outdev))
@@ -604,7 +613,7 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 	struct otto_l3flow_neigh *neigh;
 	struct otto_l3flow *flow;
 	u8 eth[2 * ETH_ALEN] = {};
-	int err, out_port, generation;
+	int err, out_port, out_hw_vid, generation;
 	u16 out_vid;
 
 	flow = otto_l3flow_find(block, cls->cookie);
@@ -633,7 +642,7 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 		goto unlock;
 	}
 	INIT_LIST_HEAD(&flow->neighbours);
-	err = otto_l3flow_parse(block, cls, flow, &out_port, &out_vid, eth);
+	err = otto_l3flow_parse(block, cls, flow, &out_port, &out_vid, &out_hw_vid, eth);
 	if (err)
 		goto free;
 	/* Netfilter offers a flow it has in software again every second */
@@ -654,7 +663,7 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 	}
 	err = priv->r->l3flow->nexthop_get(priv, &flow->nh,
 					   ether_addr_to_u64(eth + ETH_ALEN),
-					   ether_addr_to_u64(eth), out_vid, out_port,
+					   ether_addr_to_u64(eth), out_hw_vid, out_port,
 					   flow->rule.key.spn);
 	if (err)
 		goto free;
