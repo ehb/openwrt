@@ -821,11 +821,17 @@ int otto_pie_rule_clear(struct otto_dsa_priv *priv, int idx, int rows)
 	return ret;
 }
 
-/* Whether the block of row idx has the templates for a rule, a pair starts at an even row */
+/* Whether tc can have row idx for a rule: its block has the templates, a pair starts at an
+ * even row, and flow offload has not reserved it
+ */
 bool otto_pie_rule_fits(struct otto_dsa_priv *priv, const struct pie_rule *pr, int idx)
 {
 	int block = idx / PIE_BLOCK_SIZE;
 	struct pie_rule head, tail;
+
+	if (READ_ONCE(priv->flow_pie_reserved) && idx >= priv->pie->flow_first &&
+	    idx < priv->pie->flow_end)
+		return false;
 
 	if (otto_pie_rule_rows(pr) == 1)
 		return priv->pie->rule_template(priv, pr, block) >= 0;
@@ -1893,13 +1899,6 @@ static int otto_pie_930x_write_action(u32 r[], struct pie_rule *pr)
 	return 0;
 }
 
-static bool otto_pie_930x_block_reserved(struct otto_dsa_priv *priv, int block)
-{
-	return READ_ONCE(priv->flow_pie_reserved) &&
-	       block >= RTL930X_PIE_FLOW_FIRST / PIE_BLOCK_SIZE &&
-	       block < RTL930X_PIE_FLOW_END / PIE_BLOCK_SIZE;
-}
-
 /* A register that cannot be read shows as zero */
 static void otto_pie_930x_tc_block_status(struct otto_dsa_priv *priv, int block,
 					  struct otto_pie_tc_block *b)
@@ -1917,15 +1916,6 @@ static void otto_pie_930x_tc_block_status(struct otto_dsa_priv *priv, int block,
 	b->lookup = !!(lookup & BIT(block));
 	b->templates[0] = templates & 0xf;
 	b->templates[1] = (templates >> 4) & 0xf;
-}
-
-static int otto_pie_930x_rule_template(struct otto_dsa_priv *priv, const struct pie_rule *pr,
-				       int block)
-{
-	if (otto_pie_930x_block_reserved(priv, block))
-		return -EBUSY;
-
-	return otto_pie_rule_template(priv, pr, block);
 }
 
 /* Reserve PIE rows RTL930X_PIE_FLOW_FIRST to RTL930X_PIE_FLOW_END, and the
@@ -2598,7 +2588,7 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.port_lookup_ctrl = RTL930X_ACL_PORT_LOOKUP_CTRL(0),
 	.meter_glb_ctrl = RTL930X_METER_GLB_CTRL,
 
-	.rule_template = otto_pie_930x_rule_template,
+	.rule_template = otto_pie_rule_template,
 	.setup = otto_pie_930x_setup,
 	.write_action = otto_pie_930x_write_action,
 	.tc_block_status = otto_pie_930x_tc_block_status,
