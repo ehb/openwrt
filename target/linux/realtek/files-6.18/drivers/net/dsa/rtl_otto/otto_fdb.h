@@ -16,6 +16,7 @@ struct otto_fdb_nexthop {
 	u16 port;
 	u16 rvid;	/* Relay VID/FID for the L2 entry */
 	u16 l2_id;	/* L2 table index */
+	u16 route_id;	/* What that entry names */
 };
 
 int otto_fdb_port_add(struct dsa_switch *ds, int port,

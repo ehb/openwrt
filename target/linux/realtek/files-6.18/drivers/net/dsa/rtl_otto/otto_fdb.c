@@ -437,6 +437,7 @@ int otto_fdb_nexthop_add(struct otto_dsa_priv *priv, struct otto_fdb_nexthop *nh
 	nh->port = otto_fdb_entry_port(priv, &e);
 	nh->rvid = e.rvid;
 	nh->dev_id = e.stack_dev;
+	nh->route_id = route_id;
 	/* If the entry is already a valid next hop entry, don't change it, but
 	 * for the DMAC entry it names: every route through the entry holds that
 	 * one, and the entry may still name one given up while it stayed a next
@@ -469,7 +470,8 @@ bool otto_fdb_nexthop_current(struct otto_dsa_priv *priv, struct otto_fdb_nextho
 
 	return otto_fdb_nexthop_hold(priv, nh) &&
 	       otto_l2_holds(priv, nh->l2_id, nh->l2_seed, &e) &&
-	       e.next_hop && otto_fdb_entry_port(priv, &e) == nh->port;
+	       e.next_hop && e.nh_route_id == nh->route_id &&
+	       otto_fdb_entry_port(priv, &e) == nh->port;
 }
 
 /* Whether a route that waits for the L2 entry of the gateway @nh names can take it
