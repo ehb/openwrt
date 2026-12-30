@@ -2024,7 +2024,6 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 			err = -ENOSPC;
 			goto out_remove;
 		}
-		otto_tc_packet_cntr_clear(priv, flow->rule.packet_cntr);
 		flow->rule.log_data = flow->rule.packet_cntr;
 	}
 
