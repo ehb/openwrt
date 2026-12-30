@@ -720,8 +720,8 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 
 	.port_vlan_filtering	= otto_dsa_port_vlan_filtering,
 	.port_vlan_protocol	= otto_dsa_port_vlan_protocol,
-	.port_vlan_add		= otto_vlan_port_add,
-	.port_vlan_del		= otto_vlan_port_del,
+	.port_vlan_add		= otto_dsa_port_vlan_add,
+	.port_vlan_del		= otto_dsa_port_vlan_del,
 	.port_vlan_fast_age	= otto_vlan_port_fast_age,
 	.vlan_msti_set		= otto_vlan_msti_set,
 
@@ -743,6 +743,7 @@ static const struct dsa_switch_ops rtldsa_83xx_switch_ops = {
 	.port_bridge_flags	= otto_dsa_port_bridge_flags,
 	.port_set_host_flood	= otto_dsa_port_set_host_flood,
 
+	.port_setup_tc		= otto_l3flow_setup_tc,
 	.cls_flower_add		= otto_tc_cls_flower_add,
 	.cls_flower_del		= otto_tc_cls_flower_del,
 	.cls_flower_stats	= otto_tc_cls_flower_stats,
@@ -1325,6 +1326,7 @@ static const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 
 	.iso = &otto_iso_838x_cfg,
 	.l2 = &otto_l2_838x_cfg,
+	.l3flow = &otto_l3flow_83xx_cfg,
 	.lag = &otto_lag_838x_cfg,
 	.mac = &otto_mac_838x_cfg,
 	.led = &otto_led_838x_cfg,
@@ -1349,6 +1351,7 @@ static const struct otto_dsa_cfg otto_dsa_839x_cfg = {
 
 	.iso = &otto_iso_839x_cfg,
 	.l2 = &otto_l2_839x_cfg,
+	.l3flow = &otto_l3flow_83xx_cfg,
 	.lag = &otto_lag_839x_cfg,
 	.mac = &otto_mac_839x_cfg,
 	.mirror = &otto_mirror_839x_cfg,

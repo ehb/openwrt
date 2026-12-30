@@ -19,9 +19,11 @@
 #include <net/switchdev.h>
 
 #include "otto_dsa.h"
+#include "otto_fdb.h"
 #include "otto_iso.h"
 #include "otto_l2.h"
 #include "otto_l3.h"
+#include "otto_l3flow.h"
 #include "otto_l3pie.h"
 #include "otto_pie.h"
 #include "otto_stats.h"
@@ -1190,6 +1192,9 @@ static void otto_l3pie_isolation_work(struct work_struct *work)
 	struct otto_l3_route *r;
 	int err;
 
+	/* The next hop of a flow is not looked up again, and its lock comes before those here */
+	otto_l3flow_flush_all(ctrl->priv);
+
 	/* What queued the work may still hold RTNL: the gate reads bridges and
 	 * uppers only once their change is complete
 	 */
@@ -1387,3 +1392,136 @@ void otto_l3pie_dbgfs_init(struct otto_l3_ctrl *ctrl)
 	if (root)
 		debugfs_create_file("routes", 0400, root, ctrl, &otto_l3pie_route_fops);
 }
+
+/* RTL83xx has neither next hop entries nor egress interfaces. The rule of a flow names the L2
+ * entry of the station, that one names the row with its MAC address, and the frame leaves with
+ * a MAC address of the switch.
+ */
+static void otto_l3pie_flow_nexthop_release(struct otto_l3_ctrl *ctrl, struct otto_l3_nexthop *nh)
+{
+	otto_fdb_nexthop_del(ctrl->priv, &nh->fdb);
+	otto_l3_dmac_put(ctrl, nh->dmac_id);
+	otto_l3pie_switch_mac_put(ctrl, nh->if_id);
+}
+
+static int otto_l3pie_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+				       u64 smac, u64 dmac, u16 vid, int port, int in_port)
+{
+	struct otto_l3_dmac key = { .mac = dmac };
+	struct otto_l3_ctrl *ctrl = priv->l3_ctrl;
+	int err;
+
+	err = otto_l3_flow_nexthop_init(priv, nh, smac, dmac, vid, port);
+	if (err)
+		return err;
+
+	/* Port isolation drops routed frames as well */
+	if (otto_iso_83xx_ingress_blocked(priv, port) & BIT_ULL(in_port))
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&ctrl->resource_lock);
+
+	nh->if_id = otto_l3pie_switch_mac_get(ctrl, smac);
+	if (nh->if_id < 0)
+		return nh->if_id;
+
+	/* On RTL839x the row with the MAC address of the station names that of the switch as well,
+	 * and a route may already have one with another
+	 */
+	if (nh->if_id > 0)
+		key.smac_id = nh->if_id;
+	err = otto_l3pie_l2_entry_conflicts(ctrl, nh, &key) ? -EBUSY :
+	      otto_l3_flow_station_get(ctrl, nh, &key, port);
+	if (err)
+		otto_l3pie_flow_nexthop_release(ctrl, nh);
+	else
+		nh->id = nh->fdb.l2_id;
+
+	return err;
+}
+
+static void otto_l3pie_flow_nexthop_put(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh)
+{
+	guard(mutex)(&priv->l3_ctrl->resource_lock);
+
+	otto_l3pie_flow_nexthop_release(priv->l3_ctrl, nh);
+}
+
+/* Take the first free row for an IPv4 flow, and the last free pair for an IPv6 one. They have
+ * the same rows on RTL838x and a block each on RTL839x.
+ */
+static int otto_l3pie_flow_rows_get(struct otto_dsa_priv *priv, int rows)
+{
+	const struct otto_pie_cfg *cfg = priv->pie;
+	int end4 = otto_pie_flow4_end(cfg);
+	int idx;
+
+	guard(mutex)(&priv->pie_mutex);
+
+	if (rows == 1) {
+		idx = find_next_zero_bit(priv->pie_use_bm, end4, cfg->flow_first);
+		if (idx == end4)
+			return -ENOSPC;
+	} else {
+		for (idx = cfg->flow_end - 2; idx >= cfg->flow6_first; idx -= 2)
+			if (find_next_bit(priv->pie_use_bm, idx + 2, idx) == idx + 2)
+				break;
+		if (idx < cfg->flow6_first)
+			return -ENOSPC;
+	}
+	bitmap_set(priv->pie_use_bm, idx, rows);
+
+	return idx;
+}
+
+/* Bits of PIE_FIELD_L34_HEADER */
+#define RTL83XX_L34_IP6_EXT	GENMASK(13, 8)	/* extension headers */
+#define RTL83XX_L34_IP4_MF	BIT(14)
+
+/* The rule leaves to the CPU what it has to see: fragments, extension headers, and the TCP flags
+ * that the match of the flow names. The routing engine traps a packet whose TTL runs out.
+ */
+static int otto_l3pie_flow_rule_add(struct otto_dsa_priv *priv, struct pie_rule *pr)
+{
+	int idx, err;
+
+	/* It tells netfilter that the flow is in use, so there is no flow without */
+	pr->packet_cntr = otto_stats_packet_cntr_alloc(priv);
+	if (pr->packet_cntr < 0)
+		return -ENOSPC;
+	pr->log_data = pr->packet_cntr;
+	pr->last_packet_cnt = 0;
+
+	pr->dmac_hit_sw = true;
+	pr->dmac_hit_sw_m = true;
+	pr->l34_header_m = pr->is_ipv6 ? RTL83XX_L34_IP6_EXT : RTL83XX_L34_IP4_MF;
+	pr->n_rows = otto_pie_rule_needs_pair(pr) ? 2 : 1;
+
+	idx = otto_l3pie_flow_rows_get(priv, pr->n_rows);
+	err = idx < 0 ? idx : otto_pie_rule_install(priv, pr, idx);
+	if (!err)
+		return 0;
+
+	if (idx >= 0)
+		otto_pie_rule_clear(priv, idx, pr->n_rows);
+	otto_stats_packet_cntr_free(priv, pr->packet_cntr);
+	pr->packet_cntr = -1;
+
+	return err;
+}
+
+static void otto_l3pie_flow_rule_rm(struct otto_dsa_priv *priv, struct pie_rule *pr)
+{
+	otto_pie_rule_clear(priv, pr->id, pr->n_rows);
+	otto_stats_packet_cntr_free(priv, pr->packet_cntr);
+	pr->packet_cntr = -1;
+}
+
+const struct otto_l3flow_cfg otto_l3flow_83xx_cfg = {
+	.setup = otto_pie_83xx_flow_reserve,
+	.cleanup = otto_pie_83xx_flow_release,
+	.rule_add = otto_l3pie_flow_rule_add,
+	.rule_rm = otto_l3pie_flow_rule_rm,
+	.nexthop_get = otto_l3pie_flow_nexthop_get,
+	.nexthop_put = otto_l3pie_flow_nexthop_put,
+};

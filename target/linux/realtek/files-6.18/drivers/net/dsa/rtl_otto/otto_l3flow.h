@@ -18,16 +18,17 @@ struct otto_l3flow_cfg {
 	/* No rule is left after an error */
 	int (*rule_add)(struct otto_dsa_priv *priv, struct pie_rule *pr);
 	void (*rule_rm)(struct otto_dsa_priv *priv, struct pie_rule *pr);
-	/* The next hop of frames to station @dmac at @port, sent by @smac.
+	/* The next hop of frames from @in_port to station @dmac at @port, sent by @smac.
 	 * Get needs RTNL. Put does not, and comes after rule_rm.
 	 */
 	int (*nexthop_get)(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh, u64 smac,
-			   u64 dmac, u16 vid, int port);
+			   u64 dmac, u16 vid, int port, int in_port);
 	void (*nexthop_put)(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh);
 	/* What the switch has for a rule, or for all of them without one. Can be left out. */
 	int (*dump)(struct otto_dsa_priv *priv, struct seq_file *s, const struct pie_rule *pr);
 };
 
+extern const struct otto_l3flow_cfg otto_l3flow_83xx_cfg;
 extern const struct otto_l3flow_cfg otto_l3flow_930x_cfg;
 
 int otto_l3flow_init(struct otto_dsa_priv *priv);

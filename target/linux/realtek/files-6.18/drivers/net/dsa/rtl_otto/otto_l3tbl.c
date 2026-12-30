@@ -1554,7 +1554,7 @@ static void otto_l3tbl_flow_nexthop_release(struct otto_l3_ctrl *ctrl,
  * against the FIB and neighbour workers and flow deletion, which needs no RTNL.
  */
 static int otto_l3tbl_flow_nexthop_get(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
-				       u64 smac, u64 dmac, u16 vlan, int port)
+				       u64 smac, u64 dmac, u16 vlan, int port, int in_port)
 {
 	struct otto_l3_dmac key = { .mac = dmac };
 	struct otto_l3_ctrl *ctrl = priv->l3_ctrl;
