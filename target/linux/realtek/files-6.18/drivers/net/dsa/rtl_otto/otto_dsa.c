@@ -660,17 +660,17 @@ static int otto_dsa_port_vlan_filtering(struct dsa_switch *ds, int port,
 /* An installed flow keeps the VLANs it was added with. Withdraw the flows before
  * the VLAN tables change.
  */
-static int otto_dsa_93xx_port_vlan_add(struct dsa_switch *ds, int port,
-				       const struct switchdev_obj_port_vlan *vlan,
-				       struct netlink_ext_ack *extack)
+static int otto_dsa_port_vlan_add(struct dsa_switch *ds, int port,
+				  const struct switchdev_obj_port_vlan *vlan,
+				  struct netlink_ext_ack *extack)
 {
 	otto_l3flow_flush_all(ds->priv);
 
 	return otto_vlan_port_add(ds, port, vlan, extack);
 }
 
-static int otto_dsa_93xx_port_vlan_del(struct dsa_switch *ds, int port,
-				       const struct switchdev_obj_port_vlan *vlan)
+static int otto_dsa_port_vlan_del(struct dsa_switch *ds, int port,
+				  const struct switchdev_obj_port_vlan *vlan)
 {
 	otto_l3flow_flush_all(ds->priv);
 
@@ -785,8 +785,8 @@ static const struct dsa_switch_ops rtldsa_93xx_switch_ops = {
 
 	.port_vlan_filtering	= otto_dsa_port_vlan_filtering,
 	.port_vlan_protocol	= otto_dsa_port_vlan_protocol,
-	.port_vlan_add		= otto_dsa_93xx_port_vlan_add,
-	.port_vlan_del		= otto_dsa_93xx_port_vlan_del,
+	.port_vlan_add		= otto_dsa_port_vlan_add,
+	.port_vlan_del		= otto_dsa_port_vlan_del,
 	.port_vlan_fast_age	= otto_vlan_port_fast_age,
 	.vlan_msti_set		= otto_vlan_msti_set,
 

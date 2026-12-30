@@ -700,6 +700,64 @@ void otto_l3_dmac_put(struct otto_l3_ctrl *ctrl, int idx)
 	mutex_unlock(ctrl->lock);
 }
 
+/* Whether a flow can leave to station @dmac in VLAN @vlan at @port. Sets up what all
+ * families put into its next hop.
+ */
+int otto_l3_flow_nexthop_init(struct otto_dsa_priv *priv, struct otto_l3_nexthop *nh,
+			      u64 smac, u64 dmac, u16 vlan, int port)
+{
+	u8 mac[ETH_ALEN];
+
+	ASSERT_RTNL();
+	if (!priv->l3_ctrl || !READ_ONCE(priv->l3_ctrl->fasttrack))
+		return -EOPNOTSUPP;
+	if (port < 0 || port >= priv->ds->num_ports || !dsa_is_user_port(priv->ds, port) ||
+	    (priv->lagmembers & BIT_ULL(port)) || vlan >= VLAN_VID_MASK ||
+	    smac >> 48 || dmac >> 48)
+		return -EOPNOTSUPP;
+	u64_to_ether_addr(smac, mac);
+	if (!is_valid_ether_addr(mac))
+		return -EINVAL;
+	u64_to_ether_addr(dmac, mac);
+	if (!is_valid_ether_addr(mac))
+		return -EINVAL;
+
+	memset(nh, 0, sizeof(*nh));
+	nh->if_id = -1;
+	nh->dmac_id = -1;
+	nh->fdb.mac = nh->gw = dmac;
+	nh->fdb.rvid = vlan;
+
+	return 0;
+}
+
+/* The entries of the station: its MAC address, and the L2 entry. Not a CPU-port fallback,
+ * but one that names the station on exactly the physical port selected by the flowtable.
+ * After an error the caller gives back what is in @nh.
+ */
+int otto_l3_flow_station_get(struct otto_l3_ctrl *ctrl, struct otto_l3_nexthop *nh,
+			     const struct otto_l3_dmac *key, int port)
+{
+	struct otto_l2_entry e = {};
+	int err;
+
+	nh->dmac_id = otto_l3_dmac_get(ctrl, key);
+	if (nh->dmac_id < 0)
+		return nh->dmac_id;
+
+	err = otto_fdb_nexthop_add(ctrl->priv, &nh->fdb, port, nh->dmac_id);
+	if (err)
+		return err;
+
+	guard(mutex)(ctrl->lock);
+
+	if (!otto_l2_holds(ctrl->priv, nh->fdb.l2_id, nh->fdb.l2_seed, &e) || !e.next_hop ||
+	    e.port != port || e.is_trunk || e.stack_dev || e.block_da || e.suspended)
+		return -EAGAIN;
+
+	return 0;
+}
+
 /* A route the switch cannot route keeps to the CPU, its next hop as it was */
 int otto_l3_route_trap_sw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
@@ -767,7 +825,7 @@ void otto_l3_route_update_hw(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
 	if (r->switch_mac_id > 0)
 		key.smac_id = r->switch_mac_id;
 
-	if (ctrl->cfg->smac_per_route && otto_l3pie_l2_entry_conflicts(ctrl, r, &key)) {
+	if (ctrl->cfg->smac_per_route && otto_l3pie_l2_entry_conflicts(ctrl, &r->nh, &key)) {
 		if (!r->l2_taken) {
 			if (r->attr.type == ROUTE_TYPE_IP4UC)
 				dev_info(ctrl->dev, "gateway %pI4 also reached from another MAC on VLAN %d, routing %s in software\n",

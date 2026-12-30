@@ -874,15 +874,15 @@ void otto_l3pie_switch_mac_put(struct otto_l3_ctrl *ctrl, int idx)
  * gateway through the same L2 entry, but each with a row of its own: the
  * routes forwarding through the entry keep it.
  */
-bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r,
+bool otto_l3pie_l2_entry_conflicts(struct otto_l3_ctrl *ctrl, const struct otto_l3_nexthop *nh,
 				   const struct otto_l3_dmac *key)
 {
 	struct otto_l3_route *q;
 
 	list_for_each_entry(q, &ctrl->routes_list, list)
-		if (q != r && q->attr.action == ROUTE_ACT_FORWARD && q->nh.fdb.mac == key->mac &&
-		    q->nh.fdb.rvid == r->nh.fdb.rvid && q->nh.dmac_id >= 0 &&
-		    !otto_l3_dmac_equal(&ctrl->dmacs[q->nh.dmac_id], key))
+		if (&q->nh != nh && q->attr.action == ROUTE_ACT_FORWARD &&
+		    q->nh.fdb.mac == key->mac && q->nh.fdb.rvid == nh->fdb.rvid &&
+		    q->nh.dmac_id >= 0 && !otto_l3_dmac_equal(&ctrl->dmacs[q->nh.dmac_id], key))
 			return true;
 
 	return false;
