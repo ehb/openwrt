@@ -3422,6 +3422,8 @@ const struct otto_l3_config otto_l3_838x_cfg = {
 	.excpt_ctrl = RTL838X_ROUTING_EXCPT_CTRL,
 	.setup = otto_l3pie_setup,
 	.dbgfs_init = otto_l3pie_dbgfs_init,
+	.offload_suspend = otto_l3pie_offload_suspend,
+	.offload_resume = otto_l3pie_offload_resume,
 };
 
 const struct otto_l3_config otto_l3_839x_cfg = {
@@ -3444,6 +3446,8 @@ const struct otto_l3_config otto_l3_839x_cfg = {
 	.excpt_ctrl = RTL839X_ROUTING_EXCPT_CTRL,
 	.setup = otto_l3pie_setup,
 	.dbgfs_init = otto_l3pie_dbgfs_init,
+	.offload_suspend = otto_l3pie_offload_suspend,
+	.offload_resume = otto_l3pie_offload_resume,
 };
 
 const struct otto_l3_config otto_l3_930x_cfg = {

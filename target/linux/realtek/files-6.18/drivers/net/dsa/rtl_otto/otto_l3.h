@@ -195,7 +195,7 @@ struct otto_l3_config {
 	 */
 	int (*offload_suspend)(struct otto_l3_ctrl *ctrl);
 	int (*offload_resume)(struct otto_l3_ctrl *ctrl);
-	/* Empty the route tables */
+	/* Empty the route tables, unless route_write goes over the old rows */
 	int (*routes_clear)(struct otto_l3_ctrl *ctrl);
 	/* Write the next hop CPU_NH_ID, which sends packets to the CPU. A family
 	 * whose route_write needs no such next hop leaves it out.
