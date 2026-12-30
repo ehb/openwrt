@@ -69,6 +69,7 @@ struct otto_l3flow_ctrl {
 	atomic_t pending_invalidations;
 	struct dentry *debugfs;
 	bool enabled;
+	u8 full;	/* BIT(is_ipv6) of flows without room until one goes */
 	u64 installs;
 	u64 refreshes;
 	u64 removed[OTTO_L3FLOW_REMOVE_REASONS];
@@ -120,6 +121,7 @@ static void otto_l3flow_remove(struct otto_l3flow_ctrl *ctrl, struct otto_l3flow
 	ctrl->priv->r->l3flow->nexthop_put(ctrl->priv, &flow->nh);
 	otto_l3flow_neigh_put(&flow->neighbours);
 	ctrl->removed[reason]++;
+	ctrl->full = 0;
 	list_del(&flow->list);
 	kfree(flow);
 }
@@ -634,6 +636,11 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 	err = otto_l3flow_parse(block, cls, flow, &out_port, &out_vid, eth);
 	if (err)
 		goto free;
+	/* Netfilter offers a flow it has in software again every second */
+	if (ctrl->full & BIT(flow->rule.is_ipv6)) {
+		err = -ENOSPC;
+		goto free;
+	}
 	err = otto_l3flow_neigh_get(&flow->neighbours, block->net, eth + ETH_ALEN,
 				    eth, out_vid, flow->rule.is_ipv6 ? AF_INET6 : AF_INET);
 	if (err)
@@ -656,6 +663,8 @@ static int otto_l3flow_replace(struct otto_l3flow_block *block, struct flow_cls_
 	flow->rule.log_sel = true;
 	flow->rule.packet_cntr = -1;
 	err = priv->r->l3flow->rule_add(priv, &flow->rule);
+	if (err == -ENOSPC && !list_empty(&ctrl->flows))
+		ctrl->full |= BIT(flow->rule.is_ipv6);
 	if (err)
 		goto put;
 	if (generation != atomic_read(&ctrl->generation)) {
