@@ -961,18 +961,11 @@ void otto_l3pie_switch_mac_sync(struct otto_l3_ctrl *ctrl, struct net_device *de
 
 void otto_l3pie_counter_get(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 {
-	struct otto_dsa_priv *priv = ctrl->priv;
-
-	/* A PIE rule counts the packets of its route while a counter is free,
-	 * from zero: the counter may still hold the count of its last user.
-	 */
+	/* A PIE rule counts the packets of its route while a counter is free */
 	if (r->packet_cntr < 0) {
-		r->packet_cntr = otto_stats_packet_cntr_alloc(priv);
-		if (r->packet_cntr >= 0) {
+		r->packet_cntr = otto_stats_packet_cntr_alloc(ctrl->priv);
+		if (r->packet_cntr >= 0)
 			dev_dbg(ctrl->dev, "Using packet counter %d\n", r->packet_cntr);
-			scoped_guard(mutex, &priv->reg_mutex)
-				priv->stats->packet_cntr_clear(priv, r->packet_cntr);
-		}
 	}
 }
 

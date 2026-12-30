@@ -983,6 +983,8 @@ void otto_stats_get_pause(struct dsa_switch *ds, int port,
  * otto_stats_packet_cntr_alloc - Allocate a hardware packet counter.
  * @priv: Switch driver private structure.
  *
+ * The counter starts from zero, not from the count of its last user.
+ *
  * Return: Counter index (>= 0) on success, or -1 if full.
  */
 int otto_stats_packet_cntr_alloc(struct otto_dsa_priv *priv)
@@ -1023,6 +1025,7 @@ int otto_stats_packet_cntr_alloc(struct otto_dsa_priv *priv)
 		} else {
 			__clear_bit(idx, priv->packet_cntr_use_bm);
 		}
+		priv->stats->packet_cntr_clear(priv, idx);
 	}
 
 	return idx;
