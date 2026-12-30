@@ -2561,6 +2561,10 @@ static bool otto_l3tbl_catchalls_present(struct otto_l3_ctrl *ctrl)
 	struct otto_l3_route *r;
 	unsigned int found = 0;
 
+	/* RTL83xx has none, what matches no row goes to the CPU there */
+	if (!ctrl->cfg->use_l3_tables)
+		return true;
+
 	list_for_each_entry(r, &ctrl->routes_list, list)
 		if (!r->tb_id && !r->prefix_len && r->row >= FIRST_PREFIX_ROW)
 			found |= BIT(r->attr.type);
@@ -2577,9 +2581,11 @@ static int otto_l3tbl_mode_rebuild(struct otto_l3_ctrl *ctrl)
 	struct otto_l3_route *r;
 	int err, slot;
 
-	err = ctrl->cfg->routes_clear(ctrl);
-	if (err)
-		return err;
+	if (ctrl->cfg->routes_clear) {
+		err = ctrl->cfg->routes_clear(ctrl);
+		if (err)
+			return err;
+	}
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		if (r->is_host_route || r->row < FIRST_PREFIX_ROW)
 			continue;

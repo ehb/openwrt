@@ -96,12 +96,14 @@ void otto_l3pie_lookup_finish(struct otto_l3_ctrl *ctrl, const bool *done_ipv6)
 
 /* A failed write may have reached the switch. Retry even if the desired
  * state changes back before the next attempt. Do not claim a trap until
- * the read-back has confirmed it.
+ * the read-back has confirmed it. While offload is suspended both
+ * families trap, whatever the routes want.
  */
 int otto_l3pie_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
 {
 	struct otto_l3_route *r;
 	u8 changed, bit;
+	bool trap;
 	int err;
 
 	if (!ctrl->cfg->fib_guard)
@@ -118,15 +120,16 @@ int otto_l3pie_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
 		if (!(changed & bit))
 			continue;
 
-		err = ctrl->cfg->fib_guard(ctrl, bit == FIB_GUARD_V6, want & bit);
+		trap = ctrl->offload_suspended || (want & bit);
+		err = ctrl->cfg->fib_guard(ctrl, bit == FIB_GUARD_V6, trap);
 		if (err)
-			err = ctrl->cfg->fib_guard(ctrl, bit == FIB_GUARD_V6, want & bit);
+			err = ctrl->cfg->fib_guard(ctrl, bit == FIB_GUARD_V6, trap);
 		if (!err)
 			ctrl->guard_dirty &= ~bit;
 		else
 			dev_err_ratelimited(ctrl->dev, "IPv%d guard %s failed: %d\n",
 					    bit == FIB_GUARD_V6 ? 6 : 4,
-					    want & bit ? "enable" : "disable", err);
+					    trap ? "enable" : "disable", err);
 	}
 
 	list_for_each_entry(r, &ctrl->routes_list, list) {
@@ -142,6 +145,29 @@ int otto_l3pie_guard_set(struct otto_l3_ctrl *ctrl, u8 want)
 
 	queue_delayed_work(ctrl->priv->wq, &ctrl->guard_work, HZ);
 	return -EIO;
+}
+
+static int otto_l3pie_offload_suspended_set(struct otto_l3_ctrl *ctrl, bool suspended)
+{
+	WRITE_ONCE(ctrl->offload_suspended, suspended);
+	ctrl->guard_dirty = FIB_GUARD_BOTH;
+
+	return otto_l3pie_guard_set(ctrl, ctrl->guard_want);
+}
+
+int otto_l3pie_offload_suspend(struct otto_l3_ctrl *ctrl)
+{
+	return otto_l3pie_offload_suspended_set(ctrl, true);
+}
+
+int otto_l3pie_offload_resume(struct otto_l3_ctrl *ctrl)
+{
+	int err = otto_l3pie_offload_suspended_set(ctrl, false);
+
+	if (err)
+		WRITE_ONCE(ctrl->offload_suspended, true);
+
+	return err;
 }
 
 /* A hole can send packets down a shorter prefix. Hold the affected
@@ -449,6 +475,12 @@ static bool otto_l3pie_row_is_safe(struct otto_dsa_priv *priv, int idx,
 	       otto_l3pie_prefix_contains(second, want);
 }
 
+/* With l3_route_offload off, the rows of all routes trap */
+static bool otto_l3pie_route_forwards(struct otto_l3_ctrl *ctrl, const struct otto_l3_route *rt)
+{
+	return rt->attr.action == ROUTE_ACT_FORWARD && ctrl->route_offload;
+}
+
 /* The largest packet Linux forwards out of @dev. IPv6 has an MTU of its own for
  * each device, set by sysctl or a router advertisement.
  */
@@ -542,7 +574,7 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 		trap.mask.dmac_hit_sw = true;
 		all = trap;
 
-		if (rt->attr.action == ROUTE_ACT_FORWARD) {
+		if (otto_l3pie_route_forwards(ctrl, rt)) {
 			pr.fwd_act = PIE_ACT_ROUTE_UC;
 			pr.fwd_data = rt->nh.fdb.l2_id;
 			/* An SPM of 0 under the mask: the ingress port is not one of them */
@@ -578,7 +610,7 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 	if (err && all.valid && !otto_pie_region_write(priv, OTTO_PIE_ROUTE, 2 * idx, &all)) {
 		first = &all;
 		/* A route that traps asked for just this rule */
-		if (rt->attr.action == ROUTE_ACT_FORWARD)
+		if (otto_l3pie_route_forwards(ctrl, rt))
 			dev_err(ctrl->dev, "L3 rules of row %d not written, trapping: %d\n",
 				idx, err);
 		else
@@ -648,8 +680,8 @@ static bool otto_l3pie_rule_matches_dst(const struct pie_rule *pr, const struct 
 int otto_l3pie_route_matches(struct otto_l3_ctrl *ctrl, int row,
 			     struct otto_l3_route *rt)
 {
+	bool fwd = otto_l3pie_route_forwards(ctrl, rt);
 	struct otto_dsa_priv *priv = ctrl->priv;
-	bool fwd = rt->attr.action == ROUTE_ACT_FORWARD;
 	struct pie_rule pr, trap;
 	int err;
 
@@ -1194,6 +1226,10 @@ static void otto_l3pie_isolation_work(struct work_struct *work)
 	rtnl_lock();
 	mutex_lock(&ctrl->resource_lock);
 	err = otto_l3pie_gate_sync(ctrl);
+	/* While the CPU routes no row forwards, and all are written again when that changes */
+	if (!otto_l3_route_offloaded(ctrl))
+		goto unlock;
+
 	list_for_each_entry(r, &ctrl->routes_list, list) {
 		if (r->is_host_route || r->row < FIRST_PREFIX_ROW || !r->attr.valid ||
 		    r->attr.action != ROUTE_ACT_FORWARD || otto_l3_row_frozen(ctrl, r))
@@ -1213,6 +1249,7 @@ static void otto_l3pie_isolation_work(struct work_struct *work)
 		if (r->ingress_blocked != otto_l3pie_ingress_blocked(ctrl, r))
 			err = otto_l3_route_rewrite(ctrl, r) ?: err;
 	}
+unlock:
 	mutex_unlock(&ctrl->resource_lock);
 	rtnl_unlock();
 

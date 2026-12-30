@@ -63,6 +63,8 @@ void otto_l3pie_lookup_lost(struct otto_l3_ctrl *ctrl, bool ipv6);
 void otto_l3pie_lookup_finish(struct otto_l3_ctrl *ctrl, const bool *done_ipv6);
 void otto_l3pie_lookup_reset(struct otto_l3_ctrl *ctrl);
 int otto_l3pie_guard_set(struct otto_l3_ctrl *ctrl, u8 want);
+int otto_l3pie_offload_suspend(struct otto_l3_ctrl *ctrl);
+int otto_l3pie_offload_resume(struct otto_l3_ctrl *ctrl);
 int otto_l3pie_replay_begin(struct otto_l3_ctrl *ctrl);
 int otto_l3pie_replay_end(struct otto_l3_ctrl *ctrl);
 void otto_l3pie_guard_work_init(struct otto_l3_ctrl *ctrl);
