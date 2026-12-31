@@ -19,6 +19,9 @@
 /* Remarking action of RTL838x */
 #define RTL838X_PIE_RMK_DSCP(dscp)	(2 << 6 | (dscp))
 
+/* Tag status action of RTL838x: keep the inner tag as it came in, no change to the outer one */
+#define RTL838X_PIE_TAGST_KEEP_INNER	(3 << 2 | 2)
+
 #define PIE_BLOCK_SIZE 128
 #define PIE_ROW(block, i)	((block) * PIE_BLOCK_SIZE + (i))
 #define PIE_BLOCK_TEMPLATES 3	/* templates a block selects at most */
@@ -60,6 +63,7 @@ struct otto_pie_tc_status {
 
 /* What the rows are for that tc does not get */
 enum otto_pie_region {
+	OTTO_PIE_VLANDEV,	/* VLANs of devices on bridge ports, not for the bridge */
 	OTTO_PIE_COPY,		/* copies for the CPU, for rteth the row tells them from traps */
 	OTTO_PIE_GATE_SHUT,	/* tag gate: all to the CPU while one of its rules is missing */
 	OTTO_PIE_GATE,		/* VLANs that Linux routes go on to the routes */

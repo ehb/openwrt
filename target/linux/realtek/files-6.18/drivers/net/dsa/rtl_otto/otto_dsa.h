@@ -34,6 +34,7 @@
 #include "otto_stp.h"
 #include "otto_tc.h"
 #include "otto_vlan.h"
+#include "otto_vlandev.h"
 
 #define MAX_PRIOS 8
 #define MAX_INTF_MTUS 8
@@ -518,6 +519,7 @@ struct otto_dsa_priv {
 	} fdb_copies[OTTO_PIE_COPY_RULES];
 	struct delayed_work vlan_mac_work;
 	u8 vlan_mac_retry_shift;
+	struct otto_vlandev vlandev;
 
 	/* What keeps the L2 entries, by L2 index and by key, see otto_fdb.c */
 	struct xarray l2_holds;

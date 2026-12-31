@@ -1248,6 +1248,7 @@ static void otto_fdb_vlan_macs_work(struct work_struct *work)
 						       otto_vlan_bridge_vid(priv, num, vid));
 	}
 	otto_fdb_vlan_macs_prune(priv);
+	retry |= otto_vlandev_sync(priv);
 
 	/* Queue once per scan. Never postpone an immediate topology event. */
 	if (retry) {
@@ -1341,6 +1342,10 @@ static int otto_fdb_learn_event(struct notifier_block *nb, unsigned long event, 
 int otto_fdb_vlan_macs_start(struct otto_dsa_priv *priv)
 {
 	int err;
+
+	err = otto_vlandev_init(priv);
+	if (err)
+		return err;
 
 	priv->vlan_mac_fdb_nb.notifier_call = otto_fdb_learn_event;
 	err = register_switchdev_notifier(&priv->vlan_mac_fdb_nb);

@@ -1253,7 +1253,10 @@ int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families)
 
 /* RTL838X */
 
-/* Ingress tc uses 0..3, the rest is for the regions */
+/* Ingress tc uses 0..3, the rest is for the regions. Only the first hit that forwards acts, and
+ * the copy of a frame for the CPU would let the switch forward it: the VLANs kept from a bridge
+ * come before the copies.
+ */
 #define RTL838X_COPY_FIRST	4
 #define RTL838X_GATE_FIRST	(RTL838X_COPY_FIRST + 1)
 #define RTL838X_HOLD_FIRST	(RTL838X_GATE_FIRST + 1)
@@ -1420,7 +1423,8 @@ static int otto_pie_838x_setup(struct otto_dsa_priv *priv)
 	/* The copies for the CPU have a logical block of their own behind tc: a tc rule that
 	 * drops or redirects a frame wins, one that lets it go on does not keep it from the CPU.
 	 */
-	BUILD_BUG_ON(RTL838X_COPY_FIRST * PIE_BLOCK_SIZE != RTL838X_PIE_COPY_FIRST);
+	BUILD_BUG_ON(RTL838X_GATE_FIRST * PIE_BLOCK_SIZE !=
+		     RTL838X_PIE_COPY_FIRST + OTTO_PIE_COPY_RULES);
 
 	/* A set bit joins a block with the next one: the four of tc, and those of the traps and
 	 * routes in pairs
@@ -1443,6 +1447,7 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 	.spm_tells_lag_members = true,
 	.tagst_keep = true,
 	.regions = {
+		[OTTO_PIE_VLANDEV] = { PIE_ROW(RTL838X_COPY_FIRST, 0), 112 },
 		[OTTO_PIE_COPY] = { RTL838X_PIE_COPY_FIRST, OTTO_PIE_COPY_RULES },
 		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL838X_GATE_FIRST, 0), 1 },
 		[OTTO_PIE_GATE] = { PIE_ROW(RTL838X_GATE_FIRST, 1), 125 },
@@ -1487,8 +1492,9 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 
 /* RTL839X */
 
-/* Blocks 0..3 are for ingress tc, 4 for the tag gate. The two temporary
- * traps must precede all route rules and have independent lookup bits.
+/* Blocks 0..3 are for ingress tc, 4 for the VLANs kept from a bridge and the
+ * tag gate. The two temporary traps must precede all route rules and have
+ * independent lookup bits.
  * Keep all four prefix blocks and move the ingress/egress boundary by two.
  * The CPU tag decoder treats the traps as L3, just like the prefix rules.
  */
@@ -1628,8 +1634,9 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.cls_flower = true,
 	.l4_type_from_l4 = true,
 	.regions = {
-		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL839X_GATE_FIRST, 0), 1 },
-		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 1), 125 },
+		[OTTO_PIE_VLANDEV] = { PIE_ROW(RTL839X_GATE_FIRST, 0), 32 },
+		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL839X_GATE_FIRST, 32), 1 },
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 33), 93 },
 		[OTTO_PIE_GATE_TRAP] = { PIE_ROW(RTL839X_GATE_FIRST, 126), 2 },
 		[OTTO_PIE_HOLD] = { PIE_ROW(RTL839X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL839X_PREFIX_FIRST, 0), PIE_L3_RULES },

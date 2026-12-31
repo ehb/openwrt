@@ -1076,13 +1076,13 @@ static bool otto_l3pie_bridge_accepts_vid(const struct net_device *br, u16 vid, 
  * traps, which it returns. A standalone port, or its LAG, routes the tagged
  * frames of its 802.1Q uppers, and its untagged ones itself. A port of a
  * bridge without VLAN filtering takes tagged frames of any VID into the
- * bridge's own: they are Linux's only through a VLAN upper of the bridge,
- * which the switch does not route. A port of a bridge with VLAN filtering
- * routes the VLANs whose frames the bridge passes to itself or to its upper
- * for them; its other VLANs are only bridged. Of those that reach the bridge
- * itself only its PVID is looked up here, the CPU routes any other one that is
- * untagged on it. Their ingress VID is the tag's, or the port's PVID for an
- * untagged frame, which the rule's ITAG field holds.
+ * bridge's own: they are Linux's only through a VLAN upper of the bridge or
+ * of the port, which the switch does not route. A port of a bridge with VLAN
+ * filtering routes the VLANs whose frames the bridge passes to itself or to
+ * its upper for them; its other VLANs are only bridged. Of those that reach
+ * the bridge itself only its PVID is looked up here, the CPU routes any other
+ * one that is untagged on it. Their ingress VID is the tag's, or the port's
+ * PVID for an untagged frame, which the rule's ITAG field holds.
  */
 static u64 otto_l3pie_gate_collect(struct otto_l3_ctrl *ctrl)
 {
