@@ -311,7 +311,8 @@ static bool otto_dsa_port_learns(const struct otto_dsa_port *p)
  * learned on another port: the bridge drops them as well, without moving the entry.
  * The switch does not know a locked entry, so with MAB in the bridge the learning
  * ports trap the first frame of an address that is new to them or moves to them.
- * It shows the bridge that the address has moved there.
+ * It shows the bridge that the address has moved there. So do ports the switch forwards
+ * for in a bridge of VLAN devices.
  */
 static void otto_dsa_port_sync_sa_action(struct otto_dsa_priv *priv, int port, bool mab)
 {
@@ -322,7 +323,7 @@ static void otto_dsa_port_sync_sa_action(struct otto_dsa_priv *priv, int port, b
 	if (flags & BR_PORT_LOCKED) {
 		new_sa = OTTO_L2_ACTION_TRAP2CPU;
 		move = OTTO_L2_ACTION_DROP;
-	} else if (mab && otto_dsa_port_learns(&priv->ports[port])) {
+	} else if ((mab || priv->ports[port].uc_trap) && otto_dsa_port_learns(&priv->ports[port])) {
 		new_sa = OTTO_L2_ACTION_TRAP2CPU;
 		move = OTTO_L2_ACTION_TRAP2CPU;
 	}
@@ -332,7 +333,7 @@ static void otto_dsa_port_sync_sa_action(struct otto_dsa_priv *priv, int port, b
 }
 
 /* Each port of the bridge once, with the MAB state of the whole bridge */
-static void otto_dsa_bridge_sync_sa_action(struct otto_dsa_priv *priv, const struct net_device *br)
+void otto_dsa_bridge_sync_sa_action(struct otto_dsa_priv *priv, const struct net_device *br)
 {
 	struct dsa_port *dp;
 	bool mab = false;

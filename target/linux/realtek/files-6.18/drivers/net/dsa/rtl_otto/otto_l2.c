@@ -170,7 +170,9 @@ void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port)
 
 	guard(spinlock_bh)(&priv->uc_lm_lock);
 
-	if (priv->ports[port].bridged)
+	if (priv->ports[port].bridged && priv->ports[port].uc_trap)
+		action = OTTO_L2_ACTION_TRAP2CPU;
+	else if (priv->ports[port].bridged)
 		action = priv->ports[port].uc_copy ? OTTO_L2_ACTION_COPY2CPU :
 						     OTTO_L2_ACTION_FORWARD;
 	else if (priv->ports[port].host_uc_flood ||

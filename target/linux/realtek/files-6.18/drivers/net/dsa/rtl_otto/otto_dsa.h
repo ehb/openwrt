@@ -120,6 +120,7 @@ struct otto_dsa_port {
 	u16 unaware_vid;	/* Reserved VID the port is a member of, or 0 */
 	bool host_uc_flood;	/* protected by uc_lm_lock */
 	bool uc_copy;		/* protected by uc_lm_lock, Linux needs unknown unicast */
+	bool uc_trap;		/* the same, and it alone, also from unknown addresses. Only in a bridge */
 	/* Compared only: DSA frees its bridge before the driver hears of the leave */
 	const struct net_device *bridge_dev;
 	u8 bridge_num;
@@ -546,6 +547,7 @@ struct fdb_update_work {
 void otto_dsa_vlans_changed(struct otto_dsa_priv *priv);
 void otto_dsa_fdb_port_changed(struct otto_dsa_priv *priv, int old_port);
 void otto_dsa_lag_member_removed(struct otto_dsa_priv *priv, int port);
+void otto_dsa_bridge_sync_sa_action(struct otto_dsa_priv *priv, const struct net_device *br);
 int otto_dsa_fast_age_locked(struct otto_dsa_priv *priv, int port, int vid);
 int otto_dsa_fast_age(struct otto_dsa_priv *priv, int port, int vid);
 void rtldsa_port_fast_age(struct dsa_switch *ds, int port);
