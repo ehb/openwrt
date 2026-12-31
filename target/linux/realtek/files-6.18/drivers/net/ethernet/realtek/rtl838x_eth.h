@@ -24,6 +24,9 @@
 #define RTETH_838X_MAC_ADDR_CTRL_MAC		(0xa320)
 #define RTETH_838X_MAC_FORCE_MODE_CTRL		(0xa104 + RTETH_838X_CPU_PORT * 4)
 #define RTETH_838X_MAC_L2_PORT_CTRL		(0xd560 + RTETH_838X_CPU_PORT * 128)
+#define RTETH_838X_L2_PORT_LM_ACT		(0x3208)
+#define   RTETH_83XX_L2_UC_LM_ACT		GENMASK(1, 0)
+#define     RTETH_83XX_LM_ACT_TRAP		2
 #define RTETH_838X_QM_PKT2CPU_INTPRI_MAP	(0x5f10)
 #define RTETH_838X_RMA_CTRL_0			(0x4300)
 #define RTETH_838X_RMA_CTRL_0_SLOW_TRAP		(2 << 2)
@@ -230,6 +233,7 @@ struct rteth_dsa_tag {
 	u8			sflow;
 	u8			mirror_groups;
 	bool			crc_error;
+	bool			unknown_da;
 };
 
 struct rteth_skb_cb {
@@ -327,6 +331,7 @@ struct rteth_cfg {
 	int tx_rx_enable;	/* what stays set in dma_if_ctrl */
 	int tx_trigger_mask;
 	int mac_l2_port_ctrl;
+	int l2_port_lm_act;	/* needed if decode_tag() sets unknown_da */
 	u32 rma_ctrl_base;
 	int qm_pkt2cpu_intpri_map;
 	int qm_rsn2cpuqid_ctrl;

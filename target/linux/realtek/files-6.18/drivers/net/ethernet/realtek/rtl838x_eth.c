@@ -193,6 +193,7 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->queue = (frag->cpu_tag[1] & 0xe0) >> 5;
 	t->port = frag->cpu_tag[1] & 0x1f;
 	t->crc_error = t->reason == 13;
+	t->unknown_da = t->reason == 9; /* NIC_RX_REASON_UNKWN_UCST_MCST */
 	/* A bit for each mirror group that took the frame, only set in the copy it made */
 	t->mirror_groups = frag->cpu_tag[2] >> 12;
 
@@ -214,6 +215,18 @@ static bool rteth_838x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 		t->l2_offloaded = 1;
 
 	return t->l2_offloaded;
+}
+
+/* A frame to an unknown address has the same reason if the port gives the CPU a copy, and the
+ * switch floods it as well, and if it traps the frame
+ */
+static bool rteth_83xx_traps_unknown(struct rteth_ctrl *ctrl, int port)
+{
+	u32 act = 0;
+
+	regmap_read(ctrl->map, ctrl->cfg->l2_port_lm_act + port * 4, &act);
+
+	return FIELD_GET(RTETH_83XX_L2_UC_LM_ACT, act) == RTETH_83XX_LM_ACT_TRAP;
 }
 
 static bool rteth_839x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag *t)
@@ -1283,6 +1296,10 @@ static struct sk_buff *rteth_create_skb(struct rteth_rx_info *rx, struct rteth_f
 	skb_mark_for_recycle(skb);
 
 	ctrl->cfg->decode_tag(frag, &tag);
+	if (unlikely(tag.unknown_da) && tag.port < ctrl->cfg->cpu_port &&
+	    is_unicast_ether_addr(skb->data) && rteth_83xx_traps_unknown(ctrl, tag.port))
+		tag.l2_offloaded = 0;
+
 	if (IS_BUILTIN(CONFIG_NET_DSA_RTL83XX) && IS_BUILTIN(CONFIG_NET_RTL838X) &&
 	    unlikely(tag.mirror_groups) && otto_mirror_sample_copy(dev, tag.mirror_groups))
 		tag.sflow = RTETH_SFLOW_RX;
@@ -1663,6 +1680,7 @@ static const struct rteth_cfg rteth_838x_cfg = {
 	.tx_rx_enable		= 0xc | RTETH_TX_PAD_EN_838X,
 	.tx_trigger_mask	= BIT(1),
 	.mac_l2_port_ctrl	= RTETH_838X_MAC_L2_PORT_CTRL,
+	.l2_port_lm_act		= RTETH_838X_L2_PORT_LM_ACT,
 	.qm_pkt2cpu_intpri_map	= RTETH_838X_QM_PKT2CPU_INTPRI_MAP,
 	.dma_if_ctrl		= RTETH_838X_DMA_IF_CTRL,
 	.dma_if_intr_sts	= RTETH_838X_DMA_IF_INTR_STS,
