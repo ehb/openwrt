@@ -163,12 +163,12 @@ static void otto_pie_rule_split(const struct pie_rule *pr, struct pie_rule *head
 	*tail = (struct pie_rule){
 		.is_ipv6 = true,
 		.phase = pr->phase,
-		.spn = pr->spn,
-		.spn_m = pr->spn_m,
-		.frame_type = pr->frame_type,
-		.frame_type_m = pr->frame_type_m,
-		.frame_type_l4 = pr->frame_type_l4,
-		.frame_type_l4_m = pr->frame_type_l4_m,
+		.key.spn = pr->key.spn,
+		.mask.spn = pr->mask.spn,
+		.key.frame_type = pr->key.frame_type,
+		.mask.frame_type = pr->mask.frame_type,
+		.key.frame_type_l4 = pr->key.frame_type_l4,
+		.mask.frame_type_l4 = pr->mask.frame_type_l4,
 		.dip6 = pr->dip6,
 		.dip6_m = pr->dip6_m,
 		.sport = pr->sport,
@@ -529,7 +529,7 @@ static int otto_pie_row_write(struct otto_dsa_priv *priv, int idx, struct pie_ru
 
 	if (pr && pr->valid) {
 		cfg->write_fixed_fields(r, pr);
-		otto_pie_write_templated(cfg, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
+		otto_pie_write_templated(cfg, r, pr, otto_pie_row_fields(priv, idx, pr->key.tid));
 		err = cfg->write_action(r, pr);
 		if (err)
 			return err;
@@ -565,12 +565,12 @@ static int otto_pie_row_read(struct otto_dsa_priv *priv, int idx, struct pie_rul
 	cfg->read_fixed_fields(r, pr);
 	if (!pr->valid)
 		return 0;
-	if (pr->tid >= cfg->block_n_templates)
+	if (pr->key.tid >= cfg->block_n_templates)
 		return -EIO;
 
-	otto_pie_read_templated(cfg, r, pr, otto_pie_row_fields(priv, idx, pr->tid));
+	otto_pie_read_templated(cfg, r, pr, otto_pie_row_fields(priv, idx, pr->key.tid));
 	/* Some templates hold IPv4 and IPv6 rules alike */
-	pr->is_ipv6 = pr->frame_type == 3 && pr->frame_type_m == 0x3;
+	pr->is_ipv6 = pr->key.frame_type == 3 && pr->mask.frame_type == 0x3;
 
 	return cfg->read_action(r, pr);
 }
@@ -662,8 +662,8 @@ static int otto_pie_row_install(struct otto_dsa_priv *priv, struct pie_rule *pr,
 		return err;
 
 	pr->valid = true;
-	pr->tid = err;
-	pr->tid_m = cfg->tid_mask;
+	pr->key.tid = err;
+	pr->mask.tid = cfg->tid_mask;
 	pr->id = idx;
 
 	err = otto_pie_row_write(priv, idx, pr);
@@ -696,8 +696,8 @@ int otto_pie_rule_install(struct otto_dsa_priv *priv, struct pie_rule *pr, int i
 
 	pr->valid = true;
 	pr->id = idx;
-	pr->tid = head.tid;
-	pr->tid_m = head.tid_m;
+	pr->key.tid = head.key.tid;
+	pr->mask.tid = head.mask.tid;
 
 	return 0;
 }
@@ -1113,33 +1113,33 @@ static const u8 rtl838x_user_template[N_FIXED_FIELDS] = {
 
 static void otto_pie_838x_read_fixed_fields(u32 r[], struct pie_rule *pr)
 {
-	pr->spmmask_fix = (r[6] >> 22) & 0x3;
-	pr->spn = (r[6] >> 16) & 0x3f;
-	pr->mgnt_vlan = (r[6] >> 15) & 1;
-	pr->dmac_hit_sw = (r[6] >> 14) & 1;
-	pr->not_first_frag = (r[6] >> 13) & 1;
-	pr->frame_type_l4 = (r[6] >> 10) & 7;
-	pr->frame_type = (r[6] >> 8) & 3;
-	pr->otag_fmt = (r[6] >> 7) & 1;
-	pr->itag_fmt = (r[6] >> 6) & 1;
-	pr->otag_exist = (r[6] >> 5) & 1;
-	pr->itag_exist = (r[6] >> 4) & 1;
-	pr->frame_type_l2 = (r[6] >> 2) & 3;
-	pr->tid = r[6] & 3;
+	pr->key.spmmask_fix = (r[6] >> 22) & 0x3;
+	pr->key.spn = (r[6] >> 16) & 0x3f;
+	pr->key.mgnt_vlan = (r[6] >> 15) & 1;
+	pr->key.dmac_hit_sw = (r[6] >> 14) & 1;
+	pr->key.not_first_frag = (r[6] >> 13) & 1;
+	pr->key.frame_type_l4 = (r[6] >> 10) & 7;
+	pr->key.frame_type = (r[6] >> 8) & 3;
+	pr->key.otag_fmt = (r[6] >> 7) & 1;
+	pr->key.itag_fmt = (r[6] >> 6) & 1;
+	pr->key.otag_exist = (r[6] >> 5) & 1;
+	pr->key.itag_exist = (r[6] >> 4) & 1;
+	pr->key.frame_type_l2 = (r[6] >> 2) & 3;
+	pr->key.tid = r[6] & 3;
 
-	pr->spmmask_fix_m = (r[13] >> 22) & 0x3;
-	pr->spn_m = (r[13] >> 16) & 0x3f;
-	pr->mgnt_vlan_m = (r[13] >> 15) & 1;
-	pr->dmac_hit_sw_m = (r[13] >> 14) & 1;
-	pr->not_first_frag_m = (r[13] >> 13) & 1;
-	pr->frame_type_l4_m = (r[13] >> 10) & 7;
-	pr->frame_type_m = (r[13] >> 8) & 3;
-	pr->otag_fmt_m = (r[13] >> 7) & 1;
-	pr->itag_fmt_m = (r[13] >> 6) & 1;
-	pr->otag_exist_m = (r[13] >> 5) & 1;
-	pr->itag_exist_m = (r[13] >> 4) & 1;
-	pr->frame_type_l2_m = (r[13] >> 2) & 3;
-	pr->tid_m = r[13] & 3;
+	pr->mask.spmmask_fix = (r[13] >> 22) & 0x3;
+	pr->mask.spn = (r[13] >> 16) & 0x3f;
+	pr->mask.mgnt_vlan = (r[13] >> 15) & 1;
+	pr->mask.dmac_hit_sw = (r[13] >> 14) & 1;
+	pr->mask.not_first_frag = (r[13] >> 13) & 1;
+	pr->mask.frame_type_l4 = (r[13] >> 10) & 7;
+	pr->mask.frame_type = (r[13] >> 8) & 3;
+	pr->mask.otag_fmt = (r[13] >> 7) & 1;
+	pr->mask.itag_fmt = (r[13] >> 6) & 1;
+	pr->mask.otag_exist = (r[13] >> 5) & 1;
+	pr->mask.itag_exist = (r[13] >> 4) & 1;
+	pr->mask.frame_type_l2 = (r[13] >> 2) & 3;
+	pr->mask.tid = r[13] & 3;
 
 	pr->valid = r[14] & BIT(31);
 	pr->cond_not = r[14] & BIT(30);
@@ -1166,33 +1166,33 @@ static void otto_pie_838x_read_fixed_fields(u32 r[], struct pie_rule *pr)
 
 static void otto_pie_838x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
-	r[6] = ((u32)(pr->spmmask_fix & 0x3)) << 22;
-	r[6] |= ((u32)(pr->spn & 0x3f)) << 16;
-	r[6] |= pr->mgnt_vlan ? BIT(15) : 0;
-	r[6] |= pr->dmac_hit_sw ? BIT(14) : 0;
-	r[6] |= pr->not_first_frag ? BIT(13) : 0;
-	r[6] |= ((u32)(pr->frame_type_l4 & 0x7)) << 10;
-	r[6] |= ((u32)(pr->frame_type & 0x3)) << 8;
-	r[6] |= pr->otag_fmt ? BIT(7) : 0;
-	r[6] |= pr->itag_fmt ? BIT(6) : 0;
-	r[6] |= pr->otag_exist ? BIT(5) : 0;
-	r[6] |= pr->itag_exist ? BIT(4) : 0;
-	r[6] |= ((u32)(pr->frame_type_l2 & 0x3)) << 2;
-	r[6] |= ((u32)(pr->tid & 0x3));
+	r[6] = ((u32)(pr->key.spmmask_fix & 0x3)) << 22;
+	r[6] |= ((u32)(pr->key.spn & 0x3f)) << 16;
+	r[6] |= pr->key.mgnt_vlan ? BIT(15) : 0;
+	r[6] |= pr->key.dmac_hit_sw ? BIT(14) : 0;
+	r[6] |= pr->key.not_first_frag ? BIT(13) : 0;
+	r[6] |= ((u32)(pr->key.frame_type_l4 & 0x7)) << 10;
+	r[6] |= ((u32)(pr->key.frame_type & 0x3)) << 8;
+	r[6] |= pr->key.otag_fmt ? BIT(7) : 0;
+	r[6] |= pr->key.itag_fmt ? BIT(6) : 0;
+	r[6] |= pr->key.otag_exist ? BIT(5) : 0;
+	r[6] |= pr->key.itag_exist ? BIT(4) : 0;
+	r[6] |= ((u32)(pr->key.frame_type_l2 & 0x3)) << 2;
+	r[6] |= ((u32)(pr->key.tid & 0x3));
 
-	r[13] = ((u32)(pr->spmmask_fix_m & 0x3)) << 22;
-	r[13] |= ((u32)(pr->spn_m & 0x3f)) << 16;
-	r[13] |= pr->mgnt_vlan_m ? BIT(15) : 0;
-	r[13] |= pr->dmac_hit_sw_m ? BIT(14) : 0;
-	r[13] |= pr->not_first_frag_m ? BIT(13) : 0;
-	r[13] |= ((u32)(pr->frame_type_l4_m & 0x7)) << 10;
-	r[13] |= ((u32)(pr->frame_type_m & 0x3)) << 8;
-	r[13] |= pr->otag_fmt_m ? BIT(7) : 0;
-	r[13] |= pr->itag_fmt_m ? BIT(6) : 0;
-	r[13] |= pr->otag_exist_m ? BIT(5) : 0;
-	r[13] |= pr->itag_exist_m ? BIT(4) : 0;
-	r[13] |= ((u32)(pr->frame_type_l2_m & 0x3)) << 2;
-	r[13] |= ((u32)(pr->tid_m & 0x3));
+	r[13] = ((u32)(pr->mask.spmmask_fix & 0x3)) << 22;
+	r[13] |= ((u32)(pr->mask.spn & 0x3f)) << 16;
+	r[13] |= pr->mask.mgnt_vlan ? BIT(15) : 0;
+	r[13] |= pr->mask.dmac_hit_sw ? BIT(14) : 0;
+	r[13] |= pr->mask.not_first_frag ? BIT(13) : 0;
+	r[13] |= ((u32)(pr->mask.frame_type_l4 & 0x7)) << 10;
+	r[13] |= ((u32)(pr->mask.frame_type & 0x3)) << 8;
+	r[13] |= pr->mask.otag_fmt ? BIT(7) : 0;
+	r[13] |= pr->mask.itag_fmt ? BIT(6) : 0;
+	r[13] |= pr->mask.otag_exist ? BIT(5) : 0;
+	r[13] |= pr->mask.itag_exist ? BIT(4) : 0;
+	r[13] |= ((u32)(pr->mask.frame_type_l2 & 0x3)) << 2;
+	r[13] |= ((u32)(pr->mask.tid & 0x3));
 
 	r[14] = pr->valid ? BIT(31) : 0;
 	r[14] |= pr->cond_not ? BIT(30) : 0;
@@ -1490,33 +1490,33 @@ static const u8 rtl839x_user_template[N_FIXED_FIELDS] = {
 
 static void otto_pie_839x_read_fixed_fields(u32 r[], struct pie_rule *pr)
 {
-	pr->spmmask_fix = (r[6] >> 30) & 0x3;
-	pr->spn = (r[6] >> 24) & 0x3f;
-	pr->mgnt_vlan = (r[6] >> 23) & 1;
-	pr->dmac_hit_sw = (r[6] >> 22) & 1;
-	pr->not_first_frag = (r[6] >> 21) & 1;
-	pr->frame_type_l4 = (r[6] >> 18) & 7;
-	pr->frame_type = (r[6] >> 16) & 3;
-	pr->otag_fmt = (r[6] >> 15) & 1;
-	pr->itag_fmt = (r[6] >> 14) & 1;
-	pr->otag_exist = (r[6] >> 13) & 1;
-	pr->itag_exist = (r[6] >> 12) & 1;
-	pr->frame_type_l2 = (r[6] >> 10) & 3;
-	pr->tid = (r[6] >> 8) & 3;
+	pr->key.spmmask_fix = (r[6] >> 30) & 0x3;
+	pr->key.spn = (r[6] >> 24) & 0x3f;
+	pr->key.mgnt_vlan = (r[6] >> 23) & 1;
+	pr->key.dmac_hit_sw = (r[6] >> 22) & 1;
+	pr->key.not_first_frag = (r[6] >> 21) & 1;
+	pr->key.frame_type_l4 = (r[6] >> 18) & 7;
+	pr->key.frame_type = (r[6] >> 16) & 3;
+	pr->key.otag_fmt = (r[6] >> 15) & 1;
+	pr->key.itag_fmt = (r[6] >> 14) & 1;
+	pr->key.otag_exist = (r[6] >> 13) & 1;
+	pr->key.itag_exist = (r[6] >> 12) & 1;
+	pr->key.frame_type_l2 = (r[6] >> 10) & 3;
+	pr->key.tid = (r[6] >> 8) & 3;
 
-	pr->spmmask_fix_m = (r[12] >> 6) & 0x3;
-	pr->spn_m = r[12]  & 0x3f;
-	pr->mgnt_vlan_m = (r[13] >> 31) & 1;
-	pr->dmac_hit_sw_m = (r[13] >> 30) & 1;
-	pr->not_first_frag_m = (r[13] >> 29) & 1;
-	pr->frame_type_l4_m = (r[13] >> 26) & 7;
-	pr->frame_type_m = (r[13] >> 24) & 3;
-	pr->otag_fmt_m = (r[13] >> 23) & 1;
-	pr->itag_fmt_m = (r[13] >> 22) & 1;
-	pr->otag_exist_m = (r[13] >> 21) & 1;
-	pr->itag_exist_m = (r[13] >> 20) & 1;
-	pr->frame_type_l2_m = (r[13] >> 18) & 3;
-	pr->tid_m = (r[13] >> 16) & 3;
+	pr->mask.spmmask_fix = (r[12] >> 6) & 0x3;
+	pr->mask.spn = r[12]  & 0x3f;
+	pr->mask.mgnt_vlan = (r[13] >> 31) & 1;
+	pr->mask.dmac_hit_sw = (r[13] >> 30) & 1;
+	pr->mask.not_first_frag = (r[13] >> 29) & 1;
+	pr->mask.frame_type_l4 = (r[13] >> 26) & 7;
+	pr->mask.frame_type = (r[13] >> 24) & 3;
+	pr->mask.otag_fmt = (r[13] >> 23) & 1;
+	pr->mask.itag_fmt = (r[13] >> 22) & 1;
+	pr->mask.otag_exist = (r[13] >> 21) & 1;
+	pr->mask.itag_exist = (r[13] >> 20) & 1;
+	pr->mask.frame_type_l2 = (r[13] >> 18) & 3;
+	pr->mask.tid = (r[13] >> 16) & 3;
 
 	pr->valid = r[13] & BIT(15);
 	pr->cond_not = r[13] & BIT(14);
@@ -1526,33 +1526,33 @@ static void otto_pie_839x_read_fixed_fields(u32 r[], struct pie_rule *pr)
 
 static void otto_pie_839x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
-	r[6] = ((u32)(pr->spmmask_fix & 0x3)) << 30;
-	r[6] |= ((u32)(pr->spn & 0x3f)) << 24;
-	r[6] |= pr->mgnt_vlan ? BIT(23) : 0;
-	r[6] |= pr->dmac_hit_sw ? BIT(22) : 0;
-	r[6] |= pr->not_first_frag ? BIT(21) : 0;
-	r[6] |= ((u32)(pr->frame_type_l4 & 0x7)) << 18;
-	r[6] |= ((u32)(pr->frame_type & 0x3)) << 16;
-	r[6] |= pr->otag_fmt ? BIT(15) : 0;
-	r[6] |= pr->itag_fmt ? BIT(14) : 0;
-	r[6] |= pr->otag_exist ? BIT(13) : 0;
-	r[6] |= pr->itag_exist ? BIT(12) : 0;
-	r[6] |= ((u32)(pr->frame_type_l2 & 0x3)) << 10;
-	r[6] |= ((u32)(pr->tid & 0x3)) << 8;
+	r[6] = ((u32)(pr->key.spmmask_fix & 0x3)) << 30;
+	r[6] |= ((u32)(pr->key.spn & 0x3f)) << 24;
+	r[6] |= pr->key.mgnt_vlan ? BIT(23) : 0;
+	r[6] |= pr->key.dmac_hit_sw ? BIT(22) : 0;
+	r[6] |= pr->key.not_first_frag ? BIT(21) : 0;
+	r[6] |= ((u32)(pr->key.frame_type_l4 & 0x7)) << 18;
+	r[6] |= ((u32)(pr->key.frame_type & 0x3)) << 16;
+	r[6] |= pr->key.otag_fmt ? BIT(15) : 0;
+	r[6] |= pr->key.itag_fmt ? BIT(14) : 0;
+	r[6] |= pr->key.otag_exist ? BIT(13) : 0;
+	r[6] |= pr->key.itag_exist ? BIT(12) : 0;
+	r[6] |= ((u32)(pr->key.frame_type_l2 & 0x3)) << 10;
+	r[6] |= ((u32)(pr->key.tid & 0x3)) << 8;
 
-	r[12] |= ((u32)(pr->spmmask_fix_m & 0x3)) << 6;
-	r[12] |= (u32)(pr->spn_m & 0x3f);
-	r[13] |= pr->mgnt_vlan_m ? BIT(31) : 0;
-	r[13] |= pr->dmac_hit_sw_m ? BIT(30) : 0;
-	r[13] |= pr->not_first_frag_m ? BIT(29) : 0;
-	r[13] |= ((u32)(pr->frame_type_l4_m & 0x7)) << 26;
-	r[13] |= ((u32)(pr->frame_type_m & 0x3)) << 24;
-	r[13] |= pr->otag_fmt_m ? BIT(23) : 0;
-	r[13] |= pr->itag_fmt_m ? BIT(22) : 0;
-	r[13] |= pr->otag_exist_m ? BIT(21) : 0;
-	r[13] |= pr->itag_exist_m ? BIT(20) : 0;
-	r[13] |= ((u32)(pr->frame_type_l2_m & 0x3)) << 18;
-	r[13] |= ((u32)(pr->tid_m & 0x3)) << 16;
+	r[12] |= ((u32)(pr->mask.spmmask_fix & 0x3)) << 6;
+	r[12] |= (u32)(pr->mask.spn & 0x3f);
+	r[13] |= pr->mask.mgnt_vlan ? BIT(31) : 0;
+	r[13] |= pr->mask.dmac_hit_sw ? BIT(30) : 0;
+	r[13] |= pr->mask.not_first_frag ? BIT(29) : 0;
+	r[13] |= ((u32)(pr->mask.frame_type_l4 & 0x7)) << 26;
+	r[13] |= ((u32)(pr->mask.frame_type & 0x3)) << 24;
+	r[13] |= pr->mask.otag_fmt ? BIT(23) : 0;
+	r[13] |= pr->mask.itag_fmt ? BIT(22) : 0;
+	r[13] |= pr->mask.otag_exist ? BIT(21) : 0;
+	r[13] |= pr->mask.itag_exist ? BIT(20) : 0;
+	r[13] |= ((u32)(pr->mask.frame_type_l2 & 0x3)) << 18;
+	r[13] |= ((u32)(pr->mask.tid & 0x3)) << 16;
 
 	r[13] |= pr->valid ? BIT(15) : 0;
 	r[13] |= pr->cond_not ? BIT(14) : 0;
@@ -1774,41 +1774,41 @@ static int otto_pie_930x_setup_sip_selectors(struct otto_dsa_priv *priv)
 
 static void otto_pie_930x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
-	r[6] = pr->stacking_port ? BIT(31) : 0;
-	r[6] |= ((u32)(pr->spn & 0x7f)) << 24;
-	r[6] |= pr->mgnt_vlan ? BIT(23) : 0;
+	r[6] = pr->key.stacking_port ? BIT(31) : 0;
+	r[6] |= ((u32)(pr->key.spn & 0x7f)) << 24;
+	r[6] |= pr->key.mgnt_vlan ? BIT(23) : 0;
 	if (pr->phase == PHASE_IACL)
-		r[6] |= pr->dmac_hit_sw ? BIT(22) : 0;
+		r[6] |= pr->key.dmac_hit_sw ? BIT(22) : 0;
 	else
-		r[6] |= pr->content_too_deep ? BIT(22) : 0;
-	r[6] |= pr->not_first_frag ? BIT(21) : 0;
-	r[6] |= ((u32)(pr->frame_type_l4 & 0x7)) << 18;
-	r[6] |= ((u32)(pr->frame_type & 0x3)) << 16;
-	r[6] |= pr->otag_fmt ? BIT(15) : 0;
-	r[6] |= pr->itag_fmt ? BIT(14) : 0;
-	r[6] |= pr->otag_exist ? BIT(13) : 0;
-	r[6] |= pr->itag_exist ? BIT(12) : 0;
-	r[6] |= ((u32)(pr->frame_type_l2 & 0x3)) << 10;
-	r[6] |= pr->igr_normal_port ? BIT(9) : 0;
-	r[6] |= ((u32)(pr->tid & 0x1)) << 8;
+		r[6] |= pr->key.content_too_deep ? BIT(22) : 0;
+	r[6] |= pr->key.not_first_frag ? BIT(21) : 0;
+	r[6] |= ((u32)(pr->key.frame_type_l4 & 0x7)) << 18;
+	r[6] |= ((u32)(pr->key.frame_type & 0x3)) << 16;
+	r[6] |= pr->key.otag_fmt ? BIT(15) : 0;
+	r[6] |= pr->key.itag_fmt ? BIT(14) : 0;
+	r[6] |= pr->key.otag_exist ? BIT(13) : 0;
+	r[6] |= pr->key.itag_exist ? BIT(12) : 0;
+	r[6] |= ((u32)(pr->key.frame_type_l2 & 0x3)) << 10;
+	r[6] |= pr->key.igr_normal_port ? BIT(9) : 0;
+	r[6] |= ((u32)(pr->key.tid & 0x1)) << 8;
 
-	r[12] |= pr->stacking_port_m ? BIT(7) : 0;
-	r[12] |= (u32)(pr->spn_m & 0x7f);
-	r[13] |= pr->mgnt_vlan_m ? BIT(31) : 0;
+	r[12] |= pr->mask.stacking_port ? BIT(7) : 0;
+	r[12] |= (u32)(pr->mask.spn & 0x7f);
+	r[13] |= pr->mask.mgnt_vlan ? BIT(31) : 0;
 	if (pr->phase == PHASE_IACL)
-		r[13] |= pr->dmac_hit_sw_m ? BIT(30) : 0;
+		r[13] |= pr->mask.dmac_hit_sw ? BIT(30) : 0;
 	else
-		r[13] |= pr->content_too_deep_m ? BIT(30) : 0;
-	r[13] |= pr->not_first_frag_m ? BIT(29) : 0;
-	r[13] |= ((u32)(pr->frame_type_l4_m & 0x7)) << 26;
-	r[13] |= ((u32)(pr->frame_type_m & 0x3)) << 24;
-	r[13] |= pr->otag_fmt_m ? BIT(23) : 0;
-	r[13] |= pr->itag_fmt_m ? BIT(22) : 0;
-	r[13] |= pr->otag_exist_m ? BIT(21) : 0;
-	r[13] |= pr->itag_exist_m ? BIT(20) : 0;
-	r[13] |= ((u32)(pr->frame_type_l2_m & 0x3)) << 18;
-	r[13] |= pr->igr_normal_port_m ? BIT(17) : 0;
-	r[13] |= ((u32)(pr->tid_m & 0x1)) << 16;
+		r[13] |= pr->mask.content_too_deep ? BIT(30) : 0;
+	r[13] |= pr->mask.not_first_frag ? BIT(29) : 0;
+	r[13] |= ((u32)(pr->mask.frame_type_l4 & 0x7)) << 26;
+	r[13] |= ((u32)(pr->mask.frame_type & 0x3)) << 24;
+	r[13] |= pr->mask.otag_fmt ? BIT(23) : 0;
+	r[13] |= pr->mask.itag_fmt ? BIT(22) : 0;
+	r[13] |= pr->mask.otag_exist ? BIT(21) : 0;
+	r[13] |= pr->mask.itag_exist ? BIT(20) : 0;
+	r[13] |= ((u32)(pr->mask.frame_type_l2 & 0x3)) << 18;
+	r[13] |= pr->mask.igr_normal_port ? BIT(17) : 0;
+	r[13] |= ((u32)(pr->mask.tid & 0x1)) << 16;
 
 	r[13] |= pr->valid ? BIT(15) : 0;
 	r[13] |= pr->cond_not ? BIT(14) : 0;
@@ -2059,37 +2059,37 @@ static const u8 rtl931x_fixed_templates[][N_FIXED_FIELDS_RTL931X] = {
 
 static void otto_pie_931x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
 {
-	r[7] |= pr->mgnt_vlan ? BIT(31) : 0;
+	r[7] |= pr->key.mgnt_vlan ? BIT(31) : 0;
 	if (pr->phase == PHASE_IACL)
-		r[7] |= pr->dmac_hit_sw ? BIT(30) : 0;
+		r[7] |= pr->key.dmac_hit_sw ? BIT(30) : 0;
 	else
-		r[7] |= pr->content_too_deep ? BIT(30) : 0;
-	r[7] |= pr->not_first_frag ? BIT(29) : 0;
-	r[7] |= ((u32)(pr->frame_type_l4 & 0x7)) << 26;
-	r[7] |= ((u32)(pr->frame_type & 0x3)) << 24;
-	r[7] |= pr->otag_fmt ? BIT(23) : 0;
-	r[7] |= pr->itag_fmt ? BIT(22) : 0;
-	r[7] |= pr->otag_exist ? BIT(21) : 0;
-	r[7] |= pr->itag_exist ? BIT(20) : 0;
-	r[7] |= ((u32)(pr->frame_type_l2 & 0x3)) << 18;
-	r[7] |= pr->igr_normal_port ? BIT(17) : 0;
-	r[7] |= ((u32)(pr->tid & 0x1)) << 16;
+		r[7] |= pr->key.content_too_deep ? BIT(30) : 0;
+	r[7] |= pr->key.not_first_frag ? BIT(29) : 0;
+	r[7] |= ((u32)(pr->key.frame_type_l4 & 0x7)) << 26;
+	r[7] |= ((u32)(pr->key.frame_type & 0x3)) << 24;
+	r[7] |= pr->key.otag_fmt ? BIT(23) : 0;
+	r[7] |= pr->key.itag_fmt ? BIT(22) : 0;
+	r[7] |= pr->key.otag_exist ? BIT(21) : 0;
+	r[7] |= pr->key.itag_exist ? BIT(20) : 0;
+	r[7] |= ((u32)(pr->key.frame_type_l2 & 0x3)) << 18;
+	r[7] |= pr->key.igr_normal_port ? BIT(17) : 0;
+	r[7] |= ((u32)(pr->key.tid & 0x1)) << 16;
 
-	r[14] |= pr->mgnt_vlan_m ? BIT(15) : 0;
+	r[14] |= pr->mask.mgnt_vlan ? BIT(15) : 0;
 	if (pr->phase == PHASE_IACL)
-		r[14] |= pr->dmac_hit_sw_m ? BIT(14) : 0;
+		r[14] |= pr->mask.dmac_hit_sw ? BIT(14) : 0;
 	else
-		r[14] |= pr->content_too_deep_m ? BIT(14) : 0;
-	r[14] |= pr->not_first_frag_m ? BIT(13) : 0;
-	r[14] |= ((u32)(pr->frame_type_l4_m & 0x7)) << 10;
-	r[14] |= ((u32)(pr->frame_type_m & 0x3)) << 8;
-	r[14] |= pr->otag_fmt_m ? BIT(7) : 0;
-	r[14] |= pr->itag_fmt_m ? BIT(6) : 0;
-	r[14] |= pr->otag_exist_m ? BIT(5) : 0;
-	r[14] |= pr->itag_exist_m ? BIT(4) : 0;
-	r[14] |= ((u32)(pr->frame_type_l2_m & 0x3)) << 2;
-	r[14] |= pr->igr_normal_port_m ? BIT(1) : 0;
-	r[14] |= (u32)(pr->tid_m & 0x1);
+		r[14] |= pr->mask.content_too_deep ? BIT(14) : 0;
+	r[14] |= pr->mask.not_first_frag ? BIT(13) : 0;
+	r[14] |= ((u32)(pr->mask.frame_type_l4 & 0x7)) << 10;
+	r[14] |= ((u32)(pr->mask.frame_type & 0x3)) << 8;
+	r[14] |= pr->mask.otag_fmt ? BIT(7) : 0;
+	r[14] |= pr->mask.itag_fmt ? BIT(6) : 0;
+	r[14] |= pr->mask.otag_exist ? BIT(5) : 0;
+	r[14] |= pr->mask.itag_exist ? BIT(4) : 0;
+	r[14] |= ((u32)(pr->mask.frame_type_l2 & 0x3)) << 2;
+	r[14] |= pr->mask.igr_normal_port ? BIT(1) : 0;
+	r[14] |= (u32)(pr->mask.tid & 0x1);
 
 	r[15] |= pr->valid ? BIT(31) : 0;
 	r[15] |= pr->cond_not ? BIT(30) : 0;
@@ -2148,7 +2148,7 @@ static int otto_pie_931x_rule_template(struct otto_dsa_priv *priv, const struct 
 				       int block)
 {
 	/* RTL931x does not yet encode the ingress port in PIE rules. */
-	if (pr->icmp_igmp_m && pr->spn_m)
+	if (pr->icmp_igmp_m && pr->mask.spn)
 		return -EOPNOTSUPP;
 
 	return otto_pie_rule_template(priv, pr, block);

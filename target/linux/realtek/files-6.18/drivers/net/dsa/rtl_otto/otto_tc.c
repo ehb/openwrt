@@ -124,40 +124,40 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 				return -EOPNOTSUPP;
 
 			if (match.key->n_proto == htons(ETH_P_ARP)) {
-				flow->rule.frame_type = 0;
+				flow->rule.key.frame_type = 0;
 			} else if (match.key->n_proto == htons(ETH_P_IP)) {
-				flow->rule.frame_type = 2;
+				flow->rule.key.frame_type = 2;
 			} else if (match.key->n_proto == htons(ETH_P_IPV6)) {
-				flow->rule.frame_type = 3;
+				flow->rule.key.frame_type = 3;
 			} else {
-				flow->rule.frame_type = 1;
+				flow->rule.key.frame_type = 1;
 				flow->rule.ethertype = ntohs(match.key->n_proto);
 				flow->rule.ethertype_m = ntohs(match.mask->n_proto);
 			}
-			flow->rule.frame_type_m = 3;
+			flow->rule.mask.frame_type = 3;
 		}
 		if (match.mask->ip_proto) {
-			if (flow->rule.frame_type < 2 || match.mask->ip_proto != 0xff)
+			if (flow->rule.key.frame_type < 2 || match.mask->ip_proto != 0xff)
 				return -EOPNOTSUPP;
 
 			switch (match.key->ip_proto) {
 			case IPPROTO_UDP:
-				flow->rule.frame_type_l4 = 0;
+				flow->rule.key.frame_type_l4 = 0;
 				break;
 			case IPPROTO_TCP:
-				flow->rule.frame_type_l4 = 1;
+				flow->rule.key.frame_type_l4 = 1;
 				break;
 			case IPPROTO_ICMP:
 			case IPPROTO_ICMPV6:
-				flow->rule.frame_type_l4 = 2;
+				flow->rule.key.frame_type_l4 = 2;
 				break;
 			case IPPROTO_IGMP:
-				flow->rule.frame_type_l4 = 3;
+				flow->rule.key.frame_type_l4 = 3;
 				break;
 			default:
 				return -EOPNOTSUPP;
 			}
-			flow->rule.frame_type_l4_m = 7;
+			flow->rule.mask.frame_type_l4 = 7;
 			ip_proto = match.key->ip_proto;
 		}
 	}
@@ -191,14 +191,14 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			return -EOPNOTSUPP;
 
 		/* An inner tag, and no S-tag before it */
-		flow->rule.itag_exist = true;
-		flow->rule.itag_exist_m = true;
-		flow->rule.otag_exist_m = true;
+		flow->rule.key.itag_exist = true;
+		flow->rule.mask.itag_exist = true;
+		flow->rule.mask.otag_exist = true;
 
 		/* The VID field holds the PVID for a priority tag (VID 0) */
 		if (match.mask->vlan_id) {
-			flow->rule.itag_fmt = !match.key->vlan_id;
-			flow->rule.itag_fmt_m = true;
+			flow->rule.key.itag_fmt = !match.key->vlan_id;
+			flow->rule.mask.itag_fmt = true;
 		}
 		if (match.key->vlan_id) {
 			flow->rule.itag = match.key->vlan_id;
@@ -260,9 +260,9 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 	/* Linux takes the protocol from the IP header, which all fragments have. Without a
 	 * match on what only the first one has, do the same.
 	 */
-	if (priv->pie->l4_type_from_l4 && flow->rule.frame_type_l4_m &&
+	if (priv->pie->l4_type_from_l4 && flow->rule.mask.frame_type_l4 &&
 	    !flow->rule.sport_m && !flow->rule.dport_m && !flow->rule.icmp_igmp_m) {
-		flow->rule.frame_type_l4_m = 0;
+		flow->rule.mask.frame_type_l4 = 0;
 		flow->rule.tos_proto |= ip_proto;
 		flow->rule.tos_proto_m |= 0xff;
 	}
@@ -342,7 +342,7 @@ static int otto_tc_add_flow(struct otto_dsa_priv *priv, struct flow_cls_offload 
 	 * users of netlink need not. nftables leaves it at 0.
 	 */
 	if (f->common.protocol && f->common.protocol != htons(ETH_P_ALL) &&
-	    !flow->rule.frame_type_m && !flow->rule.itag_exist_m) {
+	    !flow->rule.mask.frame_type && !flow->rule.mask.itag_exist) {
 		NL_SET_ERR_MSG_MOD(f->common.extack, "the match lacks the protocol of the filter");
 		return -EOPNOTSUPP;
 	}
@@ -525,7 +525,7 @@ static int otto_tc_debug_snapshot(struct otto_dsa_priv *priv,
 			}
 			if (flow->rule.id < 0 ||
 			    flow->rule.id >= priv->pie->n_blocks * PIE_BLOCK_SIZE ||
-			    flow->rule.tid > 1 || flow->rule.n_rows > 2 ||
+			    flow->rule.key.tid > 1 || flow->rule.n_rows > 2 ||
 			    (flow->rule.n_rows == 2 && (flow->rule.id & 1))) {
 				err = -EIO;
 				break;
@@ -665,14 +665,15 @@ static int otto_tc_flows_show(struct seq_file *s, void *unused)
 		struct otto_tc_debug_entry *entry = &snapshot->entries[i];
 		struct pie_rule *r = &entry->rule;
 		unsigned int block = r->id / PIE_BLOCK_SIZE;
-		u8 template = snapshot->pie.blocks[block].templates[r->tid];
+		u8 template = snapshot->pie.blocks[block].templates[r->key.tid];
 		const char *family = "any";
 
-		if (r->frame_type_m == 3)
-			family = r->frame_type == 3 ? "ipv6" : r->frame_type == 2 ? "ipv4" :
-				 r->frame_type == 0 ? "arp" : "l2";
+		if (r->mask.frame_type == 3)
+			family = r->key.frame_type == 3 ? "ipv6" : r->key.frame_type == 2 ? "ipv4" :
+				 r->key.frame_type == 0 ? "arp" : "l2";
 		seq_printf(s, "%d %u %u %u %u %s %s ", r->id, block, template,
-			   r->tid, r->spn, family, otto_tc_debug_action(r, snapshot->cpu_port));
+			   r->key.tid, r->key.spn, family,
+			   otto_tc_debug_action(r, snapshot->cpu_port));
 		if (r->fwd_sel)
 			seq_printf(s, "%u ", r->fwd_data);
 		else if (r->mir_sel)
@@ -687,10 +688,10 @@ static int otto_tc_flows_show(struct seq_file *s, void *unused)
 				      r->is_ipv6 ? (void *)&r->dip6_m : &r->dip_m, r->is_ipv6);
 		if (r->tos_proto_m & 0xff)
 			seq_printf(s, " proto=%u", r->tos_proto & 0xff);
-		if (r->frame_type_l4_m)
-			seq_printf(s, " l4=%s", r->frame_type_l4 == 0 ? "udp" :
-				   r->frame_type_l4 == 1 ? "tcp" : r->frame_type_l4 == 2 ?
-				   (r->frame_type == 3 ? "icmpv6" : "icmp") : "igmp");
+		if (r->mask.frame_type_l4)
+			seq_printf(s, " l4=%s", r->key.frame_type_l4 == 0 ? "udp" :
+				   r->key.frame_type_l4 == 1 ? "tcp" : r->key.frame_type_l4 == 2 ?
+				   (r->key.frame_type == 3 ? "icmpv6" : "icmp") : "igmp");
 		if (r->sport_m)
 			seq_printf(s, " sport=%u/%04x", ntohs(r->sport), ntohs(r->sport_m));
 		if (r->dport_m)
@@ -700,12 +701,12 @@ static int otto_tc_flows_show(struct seq_file *s, void *unused)
 				   r->icmp_igmp & 0xff, r->icmp_igmp_m);
 		if (r->itag_m)
 			seq_printf(s, " vlan=%u/%03x", r->itag, r->itag_m);
-		if (r->itag_exist_m)
-			seq_printf(s, " itag_exist=%u", r->itag_exist);
-		if (r->otag_exist_m)
-			seq_printf(s, " otag_exist=%u", r->otag_exist);
-		if (r->itag_fmt_m)
-			seq_printf(s, " itag_fmt=%u", r->itag_fmt);
+		if (r->mask.itag_exist)
+			seq_printf(s, " itag_exist=%u", r->key.itag_exist);
+		if (r->mask.otag_exist)
+			seq_printf(s, " otag_exist=%u", r->key.otag_exist);
+		if (r->mask.itag_fmt)
+			seq_printf(s, " itag_fmt=%u", r->key.itag_fmt);
 		if (r->ethertype_m)
 			seq_printf(s, " ethertype=%04x/%04x", r->ethertype, r->ethertype_m);
 		if (!is_zero_ether_addr(r->smac_m))
@@ -714,7 +715,7 @@ static int otto_tc_flows_show(struct seq_file *s, void *unused)
 			seq_printf(s, " dmac=%pM/%pM", r->dmac, r->dmac_m);
 		if (r->n_rows == 2)
 			seq_printf(s, " rows=2 companion=%d companion_template=%u", r->id + 1,
-				   snapshot->pie.blocks[block].templates[r->tid ^ 1]);
+				   snapshot->pie.blocks[block].templates[r->key.tid ^ 1]);
 		seq_putc(s, '\n');
 	}
 	return 0;
@@ -1004,7 +1005,7 @@ static int otto_tc_lblock_pick(struct otto_dsa_priv *priv, struct rtl83xx_flow *
 	}
 
 	list_for_each_entry(f, &priv->tc_flows, list)
-		if (f->rule.spn == flow->rule.spn && best >= 0)
+		if (f->rule.key.spn == flow->rule.key.spn && best >= 0)
 			best = f->rule.id / size * size;
 
 	return best;
@@ -1047,7 +1048,7 @@ static bool otto_tc_flow_before(const struct rtl83xx_flow *a, const struct rtl83
  */
 static u8 otto_tc_flow_types(struct rtl83xx_flow *flow)
 {
-	return flow->rule.frame_type_m ? BIT(flow->rule.frame_type) : 0xf;
+	return flow->rule.mask.frame_type ? BIT(flow->rule.key.frame_type) : 0xf;
 }
 
 /* Plan an entry for the rule of a flow after entry lo and before entry hi, or past one of them,
@@ -1080,7 +1081,7 @@ static int otto_tc_flow_shift(struct otto_dsa_priv *priv, struct rtl83xx_flow *f
 		bool mate_used = used;
 
 		used = test_bit(idx, priv->pie_use_bm);
-		if (held && held->rule.spn == flow->rule.spn &&
+		if (held && held->rule.key.spn == flow->rule.key.spn &&
 		    otto_tc_flow_before(held, flow) == (step < 0) &&
 		    (otto_tc_flow_types(held) & types)) {
 			used = false;
@@ -1124,7 +1125,7 @@ static int otto_tc_flow_room(struct otto_dsa_priv *priv, struct rtl83xx_flow *fl
 	int up, down, err;
 
 	list_for_each_entry(f, &priv->tc_flows, list) {
-		if (f->rule.spn != flow->rule.spn || !(otto_tc_flow_types(f) & types))
+		if (f->rule.key.spn != flow->rule.key.spn || !(otto_tc_flow_types(f) & types))
 			continue;
 
 		if (otto_tc_flow_before(f, flow))
@@ -1274,7 +1275,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		goto out_remove;
 
 	/* The driver finds the rules of a port by spn. In a LAG it is the same for all members */
-	flow->rule.spn = ingress_port;
+	flow->rule.key.spn = ingress_port;
 	if (priv->pie->spm_tells_lag_members) {
 		flow->rule.spm = BIT_ULL(ingress_port);
 		flow->rule.spm_m = BIT_ULL(ingress_port);
@@ -1283,7 +1284,7 @@ static int otto_tc_configure_flower(struct otto_dsa_priv *priv,
 		err = -EOPNOTSUPP;
 		goto out_remove;
 	} else {
-		flow->rule.spn_m = priv->pie->spn_mask;
+		flow->rule.mask.spn = priv->pie->spn_mask;
 	}
 
 	/* Where the PIE rule ID is also the LOG table counter ID (RTL930x), the
@@ -1363,9 +1364,9 @@ static int otto_tc_delete_flower(struct otto_dsa_priv *priv,
 	list_del(&flow->list);
 	otto_tc_rows_set(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule), NULL);
 	otto_pie_rule_clear(priv, flow->rule.id, otto_pie_rule_rows(&flow->rule));
-	priv->ports[flow->rule.spn].pie_rules--;
+	priv->ports[flow->rule.key.spn].pie_rules--;
 	if (flow->may_match_bcast)
-		priv->ports[flow->rule.spn].pie_bcast--;
+		priv->ports[flow->rule.key.spn].pie_bcast--;
 	otto_tc_packet_cntr_put(priv, flow->rule.packet_cntr);
 	if (flow->rule.mir_sel)
 		otto_mirror_group_put(priv, flow->rule.mir_data);

@@ -362,10 +362,10 @@ static int otto_l3pie_fib_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool
 	if (enable) {
 		pr.valid = true;
 		pr.is_ipv6 = ipv6;
-		pr.frame_type = frame_type;
-		pr.frame_type_m = 3;
-		pr.dmac_hit_sw = true;
-		pr.dmac_hit_sw_m = true;
+		pr.key.frame_type = frame_type;
+		pr.mask.frame_type = 3;
+		pr.key.dmac_hit_sw = true;
+		pr.mask.dmac_hit_sw = true;
 		otto_l3pie_trap(priv, &pr);
 	}
 
@@ -377,15 +377,15 @@ static int otto_l3pie_fib_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool
 		return pr.valid ? -EIO : 0;
 
 	/* Only the IP family and the switch MAC hit may restrict a guard. */
-	if (pr.spmmask_fix_m || pr.spn_m || pr.mgnt_vlan_m || pr.not_first_frag_m ||
-	    pr.frame_type_l4_m || pr.frame_type_l2_m || pr.otag_fmt_m || pr.itag_fmt_m ||
-	    pr.otag_exist_m || pr.itag_exist_m || pr.spm_m || pr.dip_m ||
+	if (pr.mask.spmmask_fix || pr.mask.spn || pr.mask.mgnt_vlan || pr.mask.not_first_frag ||
+	    pr.mask.frame_type_l4 || pr.mask.frame_type_l2 || pr.mask.otag_fmt ||
+	    pr.mask.itag_fmt || pr.mask.otag_exist || pr.mask.itag_exist || pr.spm_m || pr.dip_m ||
 	    !ipv6_addr_any(&pr.dip6_m) || pr.icmp_igmp_m || pr.tos_proto_m)
 		return -EIO;
 
-	if (!pr.valid || pr.frame_type != frame_type || pr.frame_type_m != 3 ||
-	    !pr.dmac_hit_sw || !pr.dmac_hit_sw_m || pr.cond_not || pr.cond_and1 || pr.cond_and2 ||
-	    !pr.fwd_sel || pr.fwd_act != PIE_ACT_REDIRECT_TO_PORT ||
+	if (!pr.valid || pr.key.frame_type != frame_type || pr.mask.frame_type != 3 ||
+	    !pr.key.dmac_hit_sw || !pr.mask.dmac_hit_sw || pr.cond_not || pr.cond_and1 ||
+	    pr.cond_and2 || !pr.fwd_sel || pr.fwd_act != PIE_ACT_REDIRECT_TO_PORT ||
 	    pr.fwd_data != priv->r->cpu_port)
 		return -EIO;
 
@@ -400,10 +400,10 @@ int otto_l3pie_fib_guard(struct otto_l3_ctrl *ctrl, bool ipv6, bool enable)
 /* Whether the destination of @inner lies inside the prefix of @outer */
 static bool otto_l3pie_prefix_contains(const struct pie_rule *outer, const struct pie_rule *inner)
 {
-	if (outer->frame_type != inner->frame_type)
+	if (outer->key.frame_type != inner->key.frame_type)
 		return false;
 
-	if (outer->frame_type == 3) {
+	if (outer->key.frame_type == 3) {
 		for (int i = 0; i < 4; i++)
 			if ((inner->dip6_m.s6_addr32[i] & outer->dip6_m.s6_addr32[i]) !=
 			    outer->dip6_m.s6_addr32[i])
@@ -424,8 +424,8 @@ static bool otto_l3pie_prefix_contains(const struct pie_rule *outer, const struc
 static bool otto_l3pie_rule_shadows(const struct pie_rule *first, const struct pie_rule *second)
 {
 	return first->valid && !first->spm_m && otto_l3pie_prefix_contains(first, second) &&
-	       !(first->dmac_hit_sw_m && first->dmac_hit_sw &&
-		 !(second->dmac_hit_sw_m && second->dmac_hit_sw));
+	       !(first->mask.dmac_hit_sw && first->key.dmac_hit_sw &&
+		 !(second->mask.dmac_hit_sw && second->key.dmac_hit_sw));
 }
 
 /* Whether a row a write failed on can stay as it is, with @first the rule its
@@ -484,14 +484,14 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 			pr.is_ipv6 = true;
 			pr.dip6 = rt->dst_ip6;
 			ipv6_addr_prefix(&pr.dip6_m, &ones, rt->prefix_len);
-			pr.frame_type = 3;	/* IPv6 */
+			pr.key.frame_type = 3;	/* IPv6 */
 		} else {
 			pr.dip = rt->dst_ip;
 			pr.dip_m = inet_make_mask(rt->prefix_len);
 			/* The DIP fields hold part of an IPv6 destination as well */
-			pr.frame_type = 2;	/* IPv4 */
+			pr.key.frame_type = 2;	/* IPv4 */
 		}
-		pr.frame_type_m = 0x3;
+		pr.mask.frame_type = 0x3;
 		pr.fwd_sel = true;
 
 		if (rt->packet_cntr >= 0) {
@@ -502,8 +502,8 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 		/* The same match, counted on the same counter */
 		trap = pr;
 		otto_l3pie_trap(priv, &trap);
-		trap.dmac_hit_sw = true;
-		trap.dmac_hit_sw_m = true;
+		trap.key.dmac_hit_sw = true;
+		trap.mask.dmac_hit_sw = true;
 		all = trap;
 
 		if (rt->attr.action == ROUTE_ACT_FORWARD) {
@@ -597,11 +597,11 @@ static bool otto_l3pie_rule_matches_dst(const struct pie_rule *pr, const struct 
 
 		memset(&ones, 0xff, sizeof(ones));
 		ipv6_addr_prefix(&mask, &ones, rt->prefix_len);
-		return pr->frame_type == 3 && ipv6_addr_equal(&pr->dip6, &rt->dst_ip6) &&
+		return pr->key.frame_type == 3 && ipv6_addr_equal(&pr->dip6, &rt->dst_ip6) &&
 		       ipv6_addr_equal(&pr->dip6_m, &mask);
 	}
 
-	return pr->frame_type == 2 && pr->dip == rt->dst_ip &&
+	return pr->key.frame_type == 2 && pr->dip == rt->dst_ip &&
 	       pr->dip_m == inet_make_mask(rt->prefix_len);
 }
 
@@ -970,10 +970,10 @@ void otto_l3pie_counter_put(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 /* Only frames with a tag that has a VID, not those with a priority tag */
 static void otto_l3pie_match_tagged(struct pie_rule *pr)
 {
-	pr->itag_exist = true;
-	pr->itag_exist_m = true;
-	pr->itag_fmt = false;
-	pr->itag_fmt_m = true;
+	pr->key.itag_exist = true;
+	pr->mask.itag_exist = true;
+	pr->key.itag_fmt = false;
+	pr->mask.itag_fmt = true;
 }
 
 /* The tag gate looks at IPv4 and IPv6 frames to one of the switch's MACs, for a key with
@@ -983,10 +983,10 @@ static void otto_l3pie_match_tagged(struct pie_rule *pr)
 
 static void otto_l3pie_gate_match(const struct otto_pie_set_rule *r, struct pie_rule *pr)
 {
-	pr->frame_type = 2;
-	pr->frame_type_m = 2;
-	pr->dmac_hit_sw = true;
-	pr->dmac_hit_sw_m = true;
+	pr->key.frame_type = 2;
+	pr->mask.frame_type = 2;
+	pr->key.dmac_hit_sw = true;
+	pr->mask.dmac_hit_sw = true;
 	if (r->key & OTTO_L3PIE_GATE_TAGGED)
 		otto_l3pie_match_tagged(pr);
 }

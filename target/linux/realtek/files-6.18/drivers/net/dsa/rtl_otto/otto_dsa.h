@@ -192,6 +192,25 @@ enum pie_phase {
 	PHASE_IACL = 1,
 };
 
+struct pie_match {
+	u8 spmmask_fix;
+	u8 spn;			/* Source port number */
+	bool stacking_port;	/* Source port is stacking port */
+	bool mgnt_vlan;		/* Packet arrived on management VLAN */
+	bool dmac_hit_sw;	/* The destination MAC is one of the device's */
+	bool content_too_deep;	/* In PHASE_VACL of RTL93xx: too many layers to parse */
+	bool not_first_frag;	/* Not the first IP fragment */
+	u8 frame_type_l4;	/* 0: UDP, 1: TCP, 2: ICMP/ICMPv6, 3: IGMP */
+	u8 frame_type;		/* 0: ARP, 1: L2 only, 2: IPv4, 3: IPv6 */
+	bool otag_fmt;		/* 0: outer tag packet, 1: outer priority tag or untagged */
+	bool itag_fmt;		/* 0: inner tag packet, 1: inner priority tag or untagged */
+	bool otag_exist;	/* packet with outer tag */
+	bool itag_exist;	/* packet with inner tag */
+	u8 frame_type_l2;	/* 0: Ethernet, 1: LLC_SNAP, 2: LLC_Other, 3: Reserved */
+	bool igr_normal_port;	/* Ingress port is not cpu or stacking port */
+	u8 tid;			/* The template ID defining what the templated fields mean */
+};
+
 /* Intermediate representation of a  Packet Inspection Engine Rule
  * as suggested by the Kernel's tc flower offload subsystem
  * Field meaning is universal across SoC families, but data content is specific
@@ -209,41 +228,9 @@ struct pie_rule {
 	/* The following are requirements for the pie template */
 	bool is_ipv6;		/* This is a rule with IPv6 fields */
 
-	/* Fixed fields that are always matched against on RTL8380 */
-	u8 spmmask_fix;
-	u8 spn;			/* Source port number */
-	bool stacking_port;	/* Source port is stacking port */
-	bool mgnt_vlan;		/* Packet arrived on management VLAN */
-	bool dmac_hit_sw;	/* The packet's destination MAC matches one of the device's */
-	bool content_too_deep;	/* The content of the packet cannot be parsed: too many layers */
-	bool not_first_frag;	/* Not the first IP fragment */
-	u8 frame_type_l4;	/* 0: UDP, 1: TCP, 2: ICMP/ICMPv6, 3: IGMP */
-	u8 frame_type;		/* 0: ARP, 1: L2 only, 2: IPv4, 3: IPv6 */
-	bool otag_fmt;		/* 0: outer tag packet, 1: outer priority tag or untagged */
-	bool itag_fmt;		/* 0: inner tag packet, 1: inner priority tag or untagged */
-	bool otag_exist;	/* packet with outer tag */
-	bool itag_exist;	/* packet with inner tag */
-	u8 frame_type_l2;	/* 0: Ethernet, 1: LLC_SNAP, 2: LLC_Other, 3: Reserved */
-	bool igr_normal_port;	/* Ingress port is not cpu or stacking port */
-	u8 tid;			/* The template ID defining the what the templated fields mean */
-
-	/* Masks for the fields that are always matched against on RTL8380 */
-	u8 spmmask_fix_m;
-	u8 spn_m;
-	bool stacking_port_m;
-	bool mgnt_vlan_m;
-	bool dmac_hit_sw_m;
-	bool content_too_deep_m;
-	bool not_first_frag_m;
-	u8 frame_type_l4_m;
-	u8 frame_type_m;
-	bool otag_fmt_m;
-	bool itag_fmt_m;
-	bool otag_exist_m;
-	bool itag_exist_m;
-	u8 frame_type_l2_m;
-	bool igr_normal_port_m;
-	u8 tid_m;
+	/* The fields that every row matches, whatever its template */
+	struct pie_match key;
+	struct pie_match mask;
 
 	/* Logical operations between rules, special rules for rule numbers apply */
 	bool valid;
