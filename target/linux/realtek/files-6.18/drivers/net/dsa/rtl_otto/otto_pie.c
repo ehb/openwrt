@@ -1036,6 +1036,22 @@ int otto_pie_region_write(struct otto_dsa_priv *priv, enum otto_pie_region regio
 	return otto_pie_row_write(priv, idx, NULL) ?: err;
 }
 
+/* Only frames with a tag that has a VID, not those with a priority tag */
+void otto_pie_match_tagged(struct pie_rule *pr)
+{
+	pr->key.itag_exist = true;
+	pr->mask.itag_exist = true;
+	pr->key.itag_fmt = false;
+	pr->mask.itag_fmt = true;
+}
+
+void otto_pie_trap(struct otto_dsa_priv *priv, struct pie_rule *pr)
+{
+	pr->fwd_sel = true;
+	pr->fwd_act = PIE_ACT_REDIRECT_TO_PORT;
+	pr->fwd_data = priv->r->cpu_port;
+}
+
 int otto_pie_set_init(struct otto_dsa_priv *priv, struct otto_pie_set *set,
 		      enum otto_pie_region region,
 		      void (*fill)(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,

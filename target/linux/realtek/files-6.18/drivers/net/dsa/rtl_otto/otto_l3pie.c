@@ -339,13 +339,6 @@ int otto_l3pie_839x_set_smac(struct otto_l3_ctrl *ctrl, u32 idx, u64 mac)
 	return regmap_write(priv->map, RTL839X_ROUTING_SA_CTRL + idx * 8 + 4, mac);
 }
 
-static void otto_l3pie_trap(struct otto_dsa_priv *priv, struct pie_rule *pr)
-{
-	pr->fwd_sel = true;
-	pr->fwd_act = PIE_ACT_REDIRECT_TO_PORT;
-	pr->fwd_data = priv->r->cpu_port;
-}
-
 /* Take only routed frames of this family. Traffic bridged to another
  * station must pass both guards, including while rebuilding both tables.
  */
@@ -367,7 +360,7 @@ static int otto_l3pie_fib_guard_write(struct otto_l3_ctrl *ctrl, bool ipv6, bool
 		pr.mask.frame_type = 3;
 		pr.key.dmac_hit_sw = true;
 		pr.mask.dmac_hit_sw = true;
-		otto_l3pie_trap(priv, &pr);
+		otto_pie_trap(priv, &pr);
 	}
 
 	err = otto_pie_region_write(priv, region, idx, &pr) ?:
@@ -540,7 +533,7 @@ int otto_l3pie_route_write(struct otto_l3_ctrl *ctrl, int idx, struct otto_l3_ro
 
 		/* The same match, counted on the same counter */
 		trap = pr;
-		otto_l3pie_trap(priv, &trap);
+		otto_pie_trap(priv, &trap);
 		trap.key.dmac_hit_sw = true;
 		trap.mask.dmac_hit_sw = true;
 		all = trap;
@@ -1006,15 +999,6 @@ void otto_l3pie_counter_put(struct otto_l3_ctrl *ctrl, struct otto_l3_route *r)
 	otto_stats_packet_cntr_free(ctrl->priv, r->packet_cntr);
 }
 
-/* Only frames with a tag that has a VID, not those with a priority tag */
-static void otto_l3pie_match_tagged(struct pie_rule *pr)
-{
-	pr->key.itag_exist = true;
-	pr->mask.itag_exist = true;
-	pr->key.itag_fmt = false;
-	pr->mask.itag_fmt = true;
-}
-
 /* The tag gate looks at IPv4 and IPv6 frames to one of the switch's MACs, for a key with
  * OTTO_L3PIE_GATE_TAGGED only at tagged ones
  */
@@ -1027,7 +1011,7 @@ static void otto_l3pie_gate_match(const struct otto_pie_set_rule *r, struct pie_
 	pr->key.dmac_hit_sw = true;
 	pr->mask.dmac_hit_sw = true;
 	if (r->key & OTTO_L3PIE_GATE_TAGGED)
-		otto_l3pie_match_tagged(pr);
+		otto_pie_match_tagged(pr);
 }
 
 /* A VID to let through: the rule does nothing, but the trap no longer sees the frame */
@@ -1049,7 +1033,7 @@ static void otto_l3pie_gate_trap_fill(struct otto_dsa_priv *priv,
 				      const struct otto_pie_set_rule *r, struct pie_rule *pr)
 {
 	otto_l3pie_gate_match(r, pr);
-	otto_l3pie_trap(priv, pr);
+	otto_pie_trap(priv, pr);
 }
 
 static void otto_l3pie_gate_allow(struct otto_l3_ctrl *ctrl, int port, u32 key)

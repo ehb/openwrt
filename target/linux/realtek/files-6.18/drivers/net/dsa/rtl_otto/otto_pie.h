@@ -156,6 +156,8 @@ extern const struct otto_pie_cfg otto_pie_930x_cfg;
 extern const struct otto_pie_cfg otto_pie_931x_cfg;
 
 int otto_pie_init(struct otto_dsa_priv *priv);
+void otto_pie_match_tagged(struct pie_rule *pr);
+void otto_pie_trap(struct otto_dsa_priv *priv, struct pie_rule *pr);
 int otto_pie_83xx_l3_lookup(struct otto_dsa_priv *priv, u8 families);
 int otto_pie_region_read(struct otto_dsa_priv *priv, enum otto_pie_region region, int i,
 			 struct pie_rule *pr);
