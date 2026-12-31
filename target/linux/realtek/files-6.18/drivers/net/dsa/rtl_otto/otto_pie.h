@@ -63,6 +63,7 @@ struct otto_pie_tc_status {
 
 /* What the rows are for that tc does not get */
 enum otto_pie_region {
+	OTTO_PIE_VLANDEV_MC,	/* broadcast and multicast the switch must not flood */
 	OTTO_PIE_VLANDEV,	/* VLANs of devices on bridge ports, not for the bridge */
 	OTTO_PIE_COPY,		/* copies for the CPU, for rteth the row tells them from traps */
 	OTTO_PIE_GATE_SHUT,	/* tag gate: all to the CPU while one of its rules is missing */

@@ -115,6 +115,7 @@ extern const struct otto_vlan_cfg otto_vlan_931x_cfg;
 #define OTTO_VLAN_SPLIT_NUM(split)	((split) >> 16)
 #define OTTO_VLAN_SPLIT_VID(split)	((split) & VLAN_VID_MASK)
 
+unsigned int otto_vlan_pool_get(struct otto_dsa_priv *priv, bool force);
 u16 otto_vlan_bridge_vid(struct otto_dsa_priv *priv, unsigned int num, u16 vid);
 u32 otto_vlan_users(struct otto_dsa_priv *priv, u16 vid);
 u16 otto_vlan_user_vid(struct otto_dsa_priv *priv, u16 hw_vid);

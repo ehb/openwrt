@@ -163,7 +163,8 @@ u16 otto_vlan_user_vid(struct otto_dsa_priv *priv, u16 hw_vid)
 	if (hw_vid < OTTO_VLAN_RSV_START)
 		return hw_vid;
 
-	return OTTO_VLAN_SPLIT_VID(priv->split_vlan[hw_vid - OTTO_VLAN_RSV_START]);
+	return OTTO_VLAN_SPLIT_VID(priv->split_vlan[hw_vid - OTTO_VLAN_RSV_START]) ?:
+	       otto_vlandev_user_vid(priv, hw_vid);
 }
 
 /* The bridges that look up addresses in VLAN @vid, by their numbers: those that have a
@@ -417,7 +418,7 @@ static void otto_vlan_shared_report(struct otto_dsa_priv *priv, u16 vid, u32 dir
  * it has to, as the switch then learns the addresses in the VLAN again. A bridge
  * needs a VID more than a VLAN does: with @force any will do.
  */
-static unsigned int otto_vlan_pool_get(struct otto_dsa_priv *priv, bool force)
+unsigned int otto_vlan_pool_get(struct otto_dsa_priv *priv, bool force)
 {
 	unsigned int slot = find_first_zero_bit(&priv->bridge_vids_used, OTTO_VLAN_SPLIT_VIDS);
 
@@ -428,6 +429,9 @@ static unsigned int otto_vlan_pool_get(struct otto_dsa_priv *priv, bool force)
 		otto_vlan_unsplit(priv, i);
 		slot = i;
 	}
+
+	if (force && slot >= OTTO_VLAN_SPLIT_VIDS && otto_vlandev_yield(priv))
+		slot = find_first_zero_bit(&priv->bridge_vids_used, OTTO_VLAN_SPLIT_VIDS);
 
 	for (int i = 0; force && slot >= OTTO_VLAN_SPLIT_VIDS && i < OTTO_VLAN_SPLIT_VIDS; i++) {
 		u16 vid = OTTO_VLAN_SPLIT_VID(priv->split_vlan[i]);

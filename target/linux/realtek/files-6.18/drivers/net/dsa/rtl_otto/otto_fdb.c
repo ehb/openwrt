@@ -1300,10 +1300,14 @@ static int otto_fdb_vlan_mac_event(struct notifier_block *nb, unsigned long even
 static int otto_fdb_vlan_obj_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct otto_dsa_priv *priv = container_of(nb, struct otto_dsa_priv, vlan_obj_nb);
+	struct switchdev_notifier_port_attr_info *attr = ptr;
 	struct switchdev_notifier_port_obj_info *info = ptr;
 
-	if ((event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL) &&
-	    info->obj->id == SWITCHDEV_OBJ_ID_PORT_VLAN)
+	if (((event == SWITCHDEV_PORT_OBJ_ADD || event == SWITCHDEV_PORT_OBJ_DEL) &&
+	     info->obj->id == SWITCHDEV_OBJ_ID_PORT_VLAN) ||
+	    (event == SWITCHDEV_PORT_ATTR_SET &&
+	     (attr->attr->id == SWITCHDEV_ATTR_ID_BRIDGE_VLAN_FILTERING ||
+	      attr->attr->id == SWITCHDEV_ATTR_ID_BRIDGE_AGEING_TIME)))
 		otto_fdb_vlan_macs_changed(priv);
 
 	return NOTIFY_DONE;
@@ -1317,15 +1321,21 @@ static int otto_fdb_learn_event(struct notifier_block *nb, unsigned long event, 
 {
 	struct otto_dsa_priv *priv = container_of(nb, struct otto_dsa_priv, vlan_mac_fdb_nb);
 	struct switchdev_notifier_fdb_info *info = ptr;
-	struct net_device *br;
+	struct net_device *br, *dev;
 	struct dsa_port *dp;
 	bool ours;
 
 	if (event != SWITCHDEV_FDB_ADD_TO_DEVICE && event != SWITCHDEV_FDB_DEL_TO_DEVICE)
 		return NOTIFY_DONE;
 
-	br = netdev_master_upper_dev_get_rcu(switchdev_notifier_info_to_dev(&info->info));
+	/* An address of the bridge itself is on the bridge */
+	dev = switchdev_notifier_info_to_dev(&info->info);
+	br = netif_is_bridge_master(dev) ? dev : netdev_master_upper_dev_get_rcu(dev);
 	if (!br || !netif_is_bridge_master(br))
+		return NOTIFY_DONE;
+
+	otto_vlandev_fdb_changed(priv, br, dev, info, event == SWITCHDEV_FDB_ADD_TO_DEVICE);
+	if (dev == br)
 		return NOTIFY_DONE;
 
 	ours = otto_fdb_uc_list_has(br, info->addr);
