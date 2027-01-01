@@ -366,14 +366,6 @@
 		};
 	};
 
-	sram0: sram@9f000000 {
-		compatible = "mmio-sram";
-		reg = <0x9f000000 0x10000>;
-		#address-cells = <1>;
-		#size-cells = <1>;
-		ranges = <0 0x9f000000 0x10000>;
-	};
-
 	thermal_zones: thermal-zones {
 		cpu-thermal {
 			polling-delay-passive = <1000>;

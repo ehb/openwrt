@@ -44,7 +44,7 @@ pre_lxb:
 	ori	rMSK, $0, RTL838X_GLB_CTRL_EN_LXB_PLL_MASK
 pre_mem:
 	/* simple 64K data cache flush to avoid unexpected memory access */
-	li	rMSK, RTL_SRAM_BASE
+	la	rMSK, _text
 	li	rTMP, 2048
 pre_flush:
 	lw	$0, 0(rMSK)

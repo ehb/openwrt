@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Code that runs for every packet, hottest first. The linker puts it at the start of the kernel.
+ * Code that runs for every packet, hottest first. The linker puts it at the start of the kernel,
+ * and rtl838x_map_sram() lays the 128 kB of SRAM over it. What does not fit runs from DRAM.
  * A name that no longer exists does no harm. Taken from profiles of IPv6 forwarding, NAT and TCP
  * in both directions.
  */
 .text : {
 	KEEP(*(.head.text))
+	/* Switches the clock of the DRAM, so it must not run from there */
+	*clk-rtl838x-sram.o(.text)
 	*memcpy.o(.text)
 	*csum_partial.o(.text)
 	*memset.o(.text)

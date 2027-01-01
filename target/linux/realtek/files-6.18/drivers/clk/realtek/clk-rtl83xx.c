@@ -36,7 +36,8 @@
  * from DRAM. Otherwise system might freeze. Take care to adjust CCU compatibility, SRAM address
  * and size to the target SOC device. Afterwards one can access/identify the clocks in the other
  * DT devices with <&ccu CLK_CPU>, <&ccu CLK_MEM> or <&ccu CLK_LXB>. Additionally the clocks can
- * be used inside the kernel with
+ * be used inside the kernel with the calls below. RTL838X needs no SRAM node: the SRAM lies over
+ * the start of the kernel there, and the linker puts the code into that part.
  *
  * cpu_clk = clk_get(NULL, "cpu_clk");
  * mem_clk = clk_get(NULL, "mem_clk");
@@ -64,6 +65,7 @@
 
 #include <asm/cacheflush.h>
 #include <asm/mipsmtregs.h>
+#include <asm/sections.h>
 #include <dt-bindings/clock/rtl83xx-clk.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
@@ -78,6 +80,7 @@
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 
 #include "clk-rtl83xx.h"
@@ -709,7 +712,14 @@ static int rtcl_init_sram(void)
 	case SOC_RTL838X:
 		dram_start = &rtcl_838x_dram_start;
 		dram_size = rtcl_838x_dram_size;
-		break;
+		if (dram_start + dram_size > (void *)_text + SZ_128K) {
+			dev_warn(&rtcl_ccu->pdev->dev, "code not in SRAM%s", wrn);
+			return -ENXIO;
+		}
+		RTCL_SRAM_FUNC(838x, dram_start, set_rate);
+		rtcl_ccu->sram.pmark = dram_start + dram_size - 4;
+		rtcl_ccu->sram.vbase = (unsigned long)dram_start;
+		return 0;
 	case SOC_RTL839X:
 		dram_start = &rtcl_839x_dram_start;
 		dram_size = rtcl_839x_dram_size;
@@ -747,14 +757,7 @@ static int rtcl_init_sram(void)
 	memcpy((void *)sram_pbase, dram_start, dram_size);
 	flush_icache_range((unsigned long)sram_pbase, (unsigned long)(sram_pbase + dram_size));
 
-	switch (rtcl_ccu->soc) {
-	case SOC_RTL838X:
-		RTCL_SRAM_FUNC(838x, sram_pbase, set_rate);
-		break;
-	case SOC_RTL839X:
-		RTCL_SRAM_FUNC(839x, sram_pbase, set_rate);
-		break;
-	}
+	RTCL_SRAM_FUNC(839x, sram_pbase, set_rate);
 
 	rtcl_ccu->sram.pmark = (int *)((void *)sram_pbase + (dram_size - 4));
 	rtcl_ccu->sram.vbase = sram_vbase;

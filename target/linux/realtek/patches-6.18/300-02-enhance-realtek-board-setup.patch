@@ -46,7 +46,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  
 --- a/arch/mips/generic/board-realtek.c
 +++ b/arch/mips/generic/board-realtek.c
-@@ -5,11 +5,392 @@
+@@ -5,11 +5,424 @@
  
  #include <linux/errno.h>
  #include <linux/libfdt.h>
@@ -62,6 +62,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +#include <asm/mips-cps.h>
 +#include <asm/mipsregs.h>
 +#include <asm/r4kcache.h>
++#include <asm/sections.h>
 +
 +#include <mach-rtl-otto.h>
 +
@@ -71,6 +72,13 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +#define RTL83XX_MCR_IPREF		BIT(23)
 +#define RTL83XX_MCR_DPREF		BIT(22)
 +#define RTL83XX_DRAM_CONFIG		0x1004
++
++#define RTL838X_UMSAR1			0x1310
++#define RTL838X_UMSSR1			0x1314
++#define RTL838X_SRAMSAR0		0x4000
++#define RTL838X_SRAM_128K		0xa
++#define RTL838X_SRAM_ENABLE		BIT(0)
++#define RTL838X_SRAM_BASE		0x1f000000
 +
 +#define RTL9300_SRAMSAR0		0x4000
 +#define RTL9300_SRAMSAR1		0x4010
@@ -180,6 +188,29 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	sw_w32_mask(0x0, BIT(8), RTL931X_MAC_L2_GLOBAL_CTRL2);
 +}
 +
++/*
++ * A read from the on-chip SRAM takes a third of the time of one from DRAM, and there are only
++ * 16 kB of L1 cache for code. Lay the SRAM over the start of the kernel, where the linker puts
++ * the code of the packet path (rtl838x-sram.lds). The DRAM controller must leave the range
++ * first: if both answer, the chip stops.
++ */
++static void __init rtl838x_map_sram(void)
++{
++	u32 range = CPHYSADDR(_text) | RTL838X_SRAM_ENABLE;
++
++	memcpy((void *)CKSEG1ADDR(RTL838X_SRAM_BASE), _text, SZ_128K);
++	__sync();
++
++	soc_w32(RTL838X_SRAM_128K, RTL838X_UMSSR1);
++	soc_w32(range, RTL838X_UMSAR1);
++	__sync();
++
++	soc_w32(0, RTL838X_SRAMSAR0);
++	soc_w32(range, RTL838X_SRAMSAR0);
++	__sync();
++	soc_r32(RTL838X_SRAMSAR0);
++}
++
 +static void __init rtl838x_apply_early_quirks(const void *fdt)
 +{
 +	/*
@@ -200,6 +231,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
 +	 * about 10 % more packets with it.
 +	 */
 +	soc_w32(soc_r32(RTL83XX_MCR) | RTL83XX_MCR_IPREF | RTL83XX_MCR_DPREF, RTL83XX_MCR);
++	rtl838x_map_sram();
 +}
 +
 +static void __init rtl838x_read_details(u32 model)
@@ -439,7 +471,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  
  static __init int realtek_add_initrd(void *fdt)
  {
-@@ -52,12 +433,25 @@ static const struct mips_fdt_fixup realt
+@@ -52,12 +465,25 @@ static const struct mips_fdt_fixup realt
  
  static __init const void *realtek_fixup_fdt(const void *fdt, const void *match_data)
  {
@@ -466,7 +498,7 @@ Signed-off-by: Markus Stockhausen <markus.stockhausen@gmx.de>
  	fw_init_cmdline();
  
  	err = apply_mips_fdt_fixups(fdt_buf, sizeof(fdt_buf), fdt, realtek_fdt_fixups);
-@@ -68,12 +462,78 @@ static __init const void *realtek_fixup_
+@@ -68,12 +494,78 @@ static __init const void *realtek_fixup_
  
  }
  
