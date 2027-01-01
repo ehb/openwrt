@@ -25,12 +25,15 @@ extern const struct otto_stp_cfg otto_stp_839x_cfg;
 extern const struct otto_stp_cfg otto_stp_930x_cfg;
 extern const struct otto_stp_cfg otto_stp_931x_cfg;
 
-/* OTTO_DSA_MAX_PORTS comes from otto_dsa.h, which defines it before including this file */
+/* The OTTO_DSA_MAX_ limits come from otto_dsa.h, which defines them before including this file */
 struct otto_stp_mst {
-	/** @msti: MSTI mapped to this slot. 0 == unused */
-	u16 msti;
+	/**
+	 * @msti: MSTI of the VLANs in this slot, per bridge number. 0 == CIST, also for the
+	 * standalone ports with their bridge number 0
+	 */
+	u16 msti[OTTO_DSA_MAX_BRIDGES];
 
-	/** @refcount: number of vlans currently using this msti, undefined when unused */
+	/** @refcount: number of vlans currently using this slot, 0 when unused */
 	struct kref refcount;
 
 	/**
@@ -41,13 +44,15 @@ struct otto_stp_mst {
 };
 
 bool otto_stp_slot_put(struct otto_dsa_priv *priv, u16 mst_slot);
-int otto_stp_slot_replace(struct otto_dsa_priv *priv, u16 msti, u16 old_mst_slot);
+int otto_stp_slot_replace(struct otto_dsa_priv *priv, unsigned int bridge_num, u16 msti,
+			  u16 old_mst_slot);
 int otto_stp_port_state_get(struct otto_dsa_priv *priv, int port);
 void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state);
 int otto_stp_port_mst_state_set(struct dsa_switch *ds, int port,
 				const struct switchdev_mst_state *st);
 
 /* Caller must hold priv->reg_mutex. */
-void otto_stp_port_non_cist_states_set(struct otto_dsa_priv *priv, int port, u8 state);
+void otto_stp_port_bridge_join(struct otto_dsa_priv *priv, int port, unsigned int bridge_num);
+void otto_stp_port_bridge_leave(struct otto_dsa_priv *priv, int port, unsigned int bridge_num);
 
 #endif /* _OTTO_STP_H */

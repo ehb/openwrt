@@ -418,8 +418,7 @@ static int otto_dsa_port_bridge_join(struct dsa_switch *ds, int port, struct dsa
 
 	otto_l2_port_sync_uc_lm(priv, port);
 
-	/* Set to disabled in all MSTs, common code will take care of CIST */
-	otto_stp_port_non_cist_states_set(priv, port, BR_STATE_DISABLED);
+	otto_stp_port_bridge_join(priv, port, bridge.num);
 
 	mutex_unlock(&priv->reg_mutex);
 	otto_l3_bridge_changed(priv);
@@ -469,10 +468,8 @@ static void otto_dsa_port_bridge_leave(struct dsa_switch *ds, int port, struct d
 
 	otto_l2_port_sync_uc_lm(priv, port);
 
-	/* Set to forwarding in all MSTs, common code will take care of CIST */
-	otto_stp_port_non_cist_states_set(priv, port, BR_STATE_FORWARDING);
-
 	otto_vlan_bridge_vid_put(priv, bridge.num);
+	otto_stp_port_bridge_leave(priv, port, bridge.num);
 	mutex_unlock(&priv->reg_mutex);
 	otto_l3_bridge_changed(priv);
 

@@ -181,100 +181,77 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 	otto_stp_set(priv, mst_slot, port, hw_state);
 }
 
+/* The state last requested for a port in an MSTI of its bridge, in whichever slot that is */
+static u8 otto_stp_port_msti_state(struct otto_dsa_priv *priv, struct dsa_port *dp, u16 msti)
+				   __must_hold(&priv->reg_mutex)
+{
+	unsigned int bridge_num = dsa_port_bridge_num_get(dp);
+	unsigned int i;
+
+	if (!msti)
+		return dp->stp_state;
+
+	for (i = 0; i < priv->stp->n_mst - 1; i++)
+		if (priv->msts[i].msti[bridge_num] == msti)
+			return priv->msts[i].port_req[dp->index];
+
+	return BR_STATE_DISABLED;
+}
+
 /**
  * otto_stp_slot_init() - Initialize newly "allocated" MST HW slot
  * @priv: private data of rtldsa switch
  * @mst_slot: MST slot of MSTI
+ * @msti: MSTI per bridge number
  */
-static void otto_stp_slot_init(struct otto_dsa_priv *priv, u16 mst_slot)
+static void otto_stp_slot_init(struct otto_dsa_priv *priv, u16 mst_slot, const u16 *msti)
 			       __must_hold(&priv->reg_mutex)
 {
 	struct dsa_port *dp;
-	unsigned int port;
 	u8 state;
 
 	dsa_switch_for_each_user_port(dp, priv->ds) {
-		if (dp->bridge)
-			state = BR_STATE_DISABLED;
-		else
-			state = dp->stp_state;
-
-		port = dp->index;
-
-		otto_stp_port_slot_state_set(priv, port, state, mst_slot);
+		state = otto_stp_port_msti_state(priv, dp, msti[dsa_port_bridge_num_get(dp)]);
+		otto_stp_port_slot_state_set(priv, dp->index, state, mst_slot);
 	}
+
+	/* Not before: a recycled slot can be the only one that has the states */
+	memcpy(priv->msts[mst_slot - 1].msti, msti, sizeof(priv->msts[0].msti));
 }
 
 /**
- * otto_stp_slot_find() - Find HW MST slot for MSTI (without reference counting)
+ * otto_stp_slot_get() - Get (or allocate) HW MST slot for a set of MSTIs
  * @priv: private data of rtldsa switch
- * @msti: MSTI to search
- *
- * Return: found HW slot (unmodified reference count) or negative encoded error value
- */
-static int otto_stp_slot_find(struct otto_dsa_priv *priv, u16 msti)
-			      __must_hold(&priv->reg_mutex)
-{
-	unsigned int i;
-
-	/* CIST is always mapped to 0 */
-	if (msti == 0)
-		return 0;
-
-	if (msti > 4095)
-		return -EINVAL;
-
-	/* search for existing entry */
-	for (i = 0; i < priv->stp->n_mst - 1; i++) {
-		if (priv->msts[i].msti != msti)
-			continue;
-
-		return i + 1;
-	}
-
-	return -ENOENT;
-}
-
-/**
- * otto_stp_slot_get() - Get (or allocate) HW MST slot for MSTI
- * @priv: private data of rtldsa switch
- * @msti: MSTI for which a HW slot is needed
+ * @msti: MSTI per bridge number for which a HW slot is needed
  *
  * Return: allocated slot (with increased reference count) or negative encoded error value
  */
-static int otto_stp_slot_get(struct otto_dsa_priv *priv, u16 msti)
+static int otto_stp_slot_get(struct otto_dsa_priv *priv, const u16 *msti)
 			     __must_hold(&priv->reg_mutex)
 {
+	size_t size = sizeof(priv->msts[0].msti);
 	unsigned int i;
-	int ret;
 
-	ret = otto_stp_slot_find(priv, msti);
+	/* CIST is always mapped to 0 and doesn't need reference counting */
+	if (!memchr_inv(msti, 0, size))
+		return 0;
 
-	/* CIST doesn't need reference counting */
-	if (ret == 0)
-		return ret;
+	/* search for existing entry */
+	for (i = 0; i < priv->stp->n_mst - 1; i++) {
+		if (memcmp(priv->msts[i].msti, msti, size))
+			continue;
 
-	/* valid HW slot was found - refcount needs to be adjusted */
-	if (ret > 0) {
-		u16 index = ret - 1;
-
-		kref_get(&priv->msts[index].refcount);
-		return ret;
+		kref_get(&priv->msts[i].refcount);
+		return i + 1;
 	}
-
-	/* any error except "no entry found" cannot be handled */
-	if (ret != -ENOENT)
-		return ret;
 
 	/* search for free slot */
 	for (i = 0; i < priv->stp->n_mst - 1; i++) {
-		if (priv->msts[i].msti != 0)
+		if (kref_read(&priv->msts[i].refcount))
 			continue;
 
 		kref_init(&priv->msts[i].refcount);
-		priv->msts[i].msti = msti;
-
-		otto_stp_slot_init(priv, i + 1);
+		otto_stp_slot_init(priv, i + 1, msti);
 		return i + 1;
 	}
 
@@ -284,7 +261,7 @@ static int otto_stp_slot_get(struct otto_dsa_priv *priv, u16 msti)
 /**
  * otto_stp_slot_recycle() - Reuse the old slot when no free slot is available
  * @priv: private data of rtldsa switch
- * @msti: MSTI for which a HW slot is needed
+ * @msti: MSTI per bridge number for which a HW slot is needed
  * @old_mst_slot: old mst slot which will be released "soon"
  *
  * If a VLAN should be moved from one MSTI to another one, it is possible that there are currently
@@ -298,38 +275,21 @@ static int otto_stp_slot_get(struct otto_dsa_priv *priv, u16 msti)
  *
  * Return: allocated slot (with increased reference count) or negative encoded error value
  */
-static int otto_stp_slot_recycle(struct otto_dsa_priv *priv, u16 msti, u16 old_mst_slot)
+static int otto_stp_slot_recycle(struct otto_dsa_priv *priv, const u16 *msti, u16 old_mst_slot)
 				 __must_hold(&priv->reg_mutex)
 {
 	u16 index;
 
-	/* CIST is always mapped to 0 */
-	if (msti == 0)
-		return 0;
-
 	if (old_mst_slot == 0)
 		return -ENOSPC;
 
-	if (msti > 4095)
-		return -EINVAL;
-
-	if (old_mst_slot >= priv->stp->n_mst)
-		return -EINVAL;
-
 	index = old_mst_slot - 1;
-
-	/* this slot is unused - should not happen because otto_stp_slot_get() searches for it */
-	if (priv->msts[index].msti == 0)
-		return -EINVAL;
 
 	/* it is only allowed to swap when no other VLAN is using this MST slot */
 	if (kref_read(&priv->msts[index].refcount) != 1)
 		return -ENOSPC;
 
-	priv->msts[index].msti = msti;
-
-	/* the slot still holds the port states of the previous instance */
-	otto_stp_slot_init(priv, old_mst_slot);
+	otto_stp_slot_init(priv, old_mst_slot, msti);
 
 	return old_mst_slot;
 }
@@ -338,7 +298,7 @@ static void otto_stp_slot_release(struct kref *ref)
 {
 	struct otto_stp_mst *slot = container_of(ref, struct otto_stp_mst, refcount);
 
-	slot->msti = 0;
+	memset(slot->msti, 0, sizeof(slot->msti));
 }
 
 /**
@@ -364,7 +324,7 @@ bool otto_stp_slot_put(struct otto_dsa_priv *priv, u16 mst_slot)
 	index = mst_slot - 1;
 
 	/* this slot is unused and must not release a reference */
-	if (priv->msts[index].msti == 0)
+	if (!kref_read(&priv->msts[index].refcount))
 		return 0;
 
 	return kref_put(&priv->msts[index].refcount, otto_stp_slot_release);
@@ -373,19 +333,28 @@ bool otto_stp_slot_put(struct otto_dsa_priv *priv, u16 mst_slot)
 /**
  * otto_stp_slot_replace() - Get HW slot for @msti and drop old HW slot
  * @priv: private data of rtldsa switch
+ * @bridge_num: number of the bridge that moves its VLAN
  * @msti: MSTI for which a HW slot is needed
  * @old_mst_slot: old mst slot which will no longer be assigned to VLAN
  *
+ * The VLAN can exist in other bridges as well and stays in their MSTIs.
+ *
  * Return: allocated slot (with increased reference count) or negative encoded error value
  */
-int otto_stp_slot_replace(struct otto_dsa_priv *priv, u16 msti, u16 old_mst_slot)
+int otto_stp_slot_replace(struct otto_dsa_priv *priv, unsigned int bridge_num, u16 msti,
+			  u16 old_mst_slot)
 			  __must_hold(&priv->reg_mutex)
 {
+	u16 mstis[OTTO_DSA_MAX_BRIDGES] = {};
 	int mst_slot_new;
 
-	mst_slot_new = otto_stp_slot_get(priv, msti);
+	if (old_mst_slot)
+		memcpy(mstis, priv->msts[old_mst_slot - 1].msti, sizeof(mstis));
+	mstis[bridge_num] = msti;
+
+	mst_slot_new = otto_stp_slot_get(priv, mstis);
 	if (mst_slot_new == -ENOSPC)
-		return otto_stp_slot_recycle(priv, msti, old_mst_slot);
+		return otto_stp_slot_recycle(priv, mstis, old_mst_slot);
 
 	/* directly return errors and don't free old slot */
 	if (mst_slot_new < 0)
@@ -396,14 +365,32 @@ int otto_stp_slot_replace(struct otto_dsa_priv *priv, u16 msti, u16 old_mst_slot
 	return mst_slot_new;
 }
 
-/* Set non-CIST port states while the caller holds reg_mutex. */
-void otto_stp_port_non_cist_states_set(struct otto_dsa_priv *priv, int port, u8 state)
-				       __must_hold(&priv->reg_mutex)
+/* Start disabled in all MSTIs of the bridge, common code will take care of CIST */
+void otto_stp_port_bridge_join(struct otto_dsa_priv *priv, int port, unsigned int bridge_num)
+			       __must_hold(&priv->reg_mutex)
 {
 	unsigned int i;
 
 	for (i = 1; i < priv->stp->n_mst; i++)
+		if (priv->msts[i - 1].msti[bridge_num])
+			otto_stp_port_slot_state_set(priv, port, BR_STATE_DISABLED, i);
+}
+
+/* Back to the state of the CIST. After the last port another bridge can get the number. */
+void otto_stp_port_bridge_leave(struct otto_dsa_priv *priv, int port, unsigned int bridge_num)
+				__must_hold(&priv->reg_mutex)
+{
+	u8 state = dsa_to_port(priv->ds, port)->stp_state;
+	unsigned int i;
+
+	for (i = 1; i < priv->stp->n_mst; i++) {
+		if (!priv->msts[i - 1].msti[bridge_num])
+			continue;
+
 		otto_stp_port_slot_state_set(priv, port, state, i);
+		if (!priv->bridge_vid_ports[bridge_num])
+			priv->msts[i - 1].msti[bridge_num] = 0;
+	}
 }
 
 int otto_stp_port_state_get(struct otto_dsa_priv *priv, int port)
@@ -420,37 +407,31 @@ int otto_stp_port_state_get(struct otto_dsa_priv *priv, int port)
 	return state;
 }
 
-/*
- * Apply the MST states last requested for a bridged LAG member to all MST slots
- * again. The slot state setter keeps a member that may not transmit blocking;
- * once it may transmit, this restores what the bridge asked for.
- */
-static void otto_stp_lag_member_mst_sync(struct otto_dsa_priv *priv, int port)
-				      __must_hold(&priv->reg_mutex)
-{
-	unsigned int i;
-
-	for (i = 1; i < priv->stp->n_mst; i++) {
-		if (!priv->msts[i - 1].msti)
-			continue;
-
-		otto_stp_port_slot_state_set(priv, port, priv->msts[i - 1].port_req[port], i);
-	}
-}
-
 void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state)
 {
+	unsigned int bridge_num = dsa_port_bridge_num_get(dsa_to_port(ds, port));
 	struct otto_dsa_priv *priv = ds->priv;
-	struct dsa_port *dp = dsa_to_port(ds, port);
+	struct otto_stp_mst *slot;
+	unsigned int i;
 
 	mutex_lock(&priv->reg_mutex);
 	otto_stp_port_slot_state_set(priv, port, state, 0);
 
-	/* for unbridged ports, also force the same state to the MSTIs */
-	if (!dp->bridge)
-		otto_stp_port_non_cist_states_set(priv, port, state);
-	else if (priv->lag->tx_uses_member_mask && (priv->lagmembers & BIT_ULL(port)))
-		otto_stp_lag_member_mst_sync(priv, port);
+	/*
+	 * The slots without an MSTI of the bridge follow the CIST. In the others the slot state
+	 * setter keeps a LAG member that may not transmit blocking; once it may transmit, this
+	 * restores what the bridge asked for.
+	 */
+	for (i = 1; i < priv->stp->n_mst; i++) {
+		slot = &priv->msts[i - 1];
+		if (!kref_read(&slot->refcount))
+			continue;
+
+		if (slot->msti[bridge_num])
+			otto_stp_port_slot_state_set(priv, port, slot->port_req[port], i);
+		else
+			otto_stp_port_slot_state_set(priv, port, state, i);
+	}
 
 	mutex_unlock(&priv->reg_mutex);
 }
@@ -458,19 +439,22 @@ void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state)
 int otto_stp_port_mst_state_set(struct dsa_switch *ds, int port,
 				const struct switchdev_mst_state *st)
 {
+	unsigned int bridge_num = dsa_port_bridge_num_get(dsa_to_port(ds, port));
 	struct otto_dsa_priv *priv = ds->priv;
-	int mst_slot;
+	int err = -ENOENT;
+	unsigned int i;
 
 	mutex_lock(&priv->reg_mutex);
 
-	mst_slot = otto_stp_slot_find(priv, st->msti);
-	if (mst_slot < 0) {
-		mutex_unlock(&priv->reg_mutex);
-		return mst_slot;
+	for (i = 1; i < priv->stp->n_mst; i++) {
+		if (priv->msts[i - 1].msti[bridge_num] != st->msti)
+			continue;
+
+		otto_stp_port_slot_state_set(priv, port, st->state, i);
+		err = 0;
 	}
 
-	otto_stp_port_slot_state_set(priv, port, st->state, mst_slot);
 	mutex_unlock(&priv->reg_mutex);
 
-	return 0;
+	return err;
 }

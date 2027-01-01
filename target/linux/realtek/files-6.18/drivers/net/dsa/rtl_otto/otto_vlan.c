@@ -1210,7 +1210,7 @@ int otto_vlan_msti_set(struct dsa_switch *ds, struct dsa_bridge bridge,
 		mst_slot_old = info.fid;
 
 		/* find HW slot for MSTI */
-		mst_slot = otto_stp_slot_replace(priv, msti->msti, mst_slot_old);
+		mst_slot = otto_stp_slot_replace(priv, bridge.num, msti->msti, mst_slot_old);
 		if (mst_slot < 0)
 			return mst_slot;
 
