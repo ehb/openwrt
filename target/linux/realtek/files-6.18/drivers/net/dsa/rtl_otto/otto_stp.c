@@ -365,6 +365,43 @@ int otto_stp_slot_replace(struct otto_dsa_priv *priv, unsigned int bridge_num, u
 	return mst_slot_new;
 }
 
+/**
+ * otto_stp_slot_check() - Get HW slot for a VLAN that a bridge adds to a port
+ * @priv: private data of rtldsa switch
+ * @dp: the port
+ * @vid: VLAN
+ * @members: ports that have been in the VLAN before
+ * @mst_slot: mst slot of the VLAN
+ *
+ * A bridge that deletes a VLAN and adds it again starts in the CIST and does not tell. If another
+ * bridge has kept the VLAN, its slot still has the MSTI from before.
+ *
+ * Return: slot for the VLAN or negative encoded error value
+ */
+int otto_stp_slot_check(struct otto_dsa_priv *priv, struct dsa_port *dp, u16 vid, u64 members,
+			u16 mst_slot)
+			__must_hold(&priv->reg_mutex)
+{
+	unsigned int bridge_num = dsa_port_bridge_num_get(dp);
+	DECLARE_BITMAP(vids, VLAN_N_VID) = {};
+	struct dsa_port *other;
+	u16 msti;
+
+	msti = mst_slot ? priv->msts[mst_slot - 1].msti[bridge_num] : 0;
+	if (!msti)
+		return mst_slot;
+
+	dsa_switch_for_each_user_port(other, priv->ds)
+		if ((members & BIT_ULL(other->index)) && dsa_port_bridge_same(other, dp))
+			return mst_slot;
+
+	br_mst_get_info(dsa_port_bridge_dev_get(dp), msti, vids);
+	if (test_bit(vid, vids))
+		return mst_slot;
+
+	return otto_stp_slot_replace(priv, bridge_num, 0, mst_slot);
+}
+
 /* Start disabled in all MSTIs of the bridge, common code will take care of CIST */
 void otto_stp_port_bridge_join(struct otto_dsa_priv *priv, int port, unsigned int bridge_num)
 			       __must_hold(&priv->reg_mutex)

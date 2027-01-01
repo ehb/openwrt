@@ -46,6 +46,8 @@ struct otto_stp_mst {
 bool otto_stp_slot_put(struct otto_dsa_priv *priv, u16 mst_slot);
 int otto_stp_slot_replace(struct otto_dsa_priv *priv, unsigned int bridge_num, u16 msti,
 			  u16 old_mst_slot);
+int otto_stp_slot_check(struct otto_dsa_priv *priv, struct dsa_port *dp, u16 vid, u64 members,
+			u16 mst_slot);
 int otto_stp_port_state_get(struct otto_dsa_priv *priv, int port);
 void otto_stp_port_state_set(struct dsa_switch *ds, int port, u8 state);
 int otto_stp_port_mst_state_set(struct dsa_switch *ds, int port,

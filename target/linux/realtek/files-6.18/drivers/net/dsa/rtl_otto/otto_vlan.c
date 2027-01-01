@@ -1035,7 +1035,7 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 	struct otto_vlan_info info;
 	struct otto_dsa_priv *priv = ds->priv;
 	struct net_device *bridge_dev;
-	int proto;
+	int proto, mst_slot;
 
 	pr_debug("%s port %d, vid %d, flags %x\n",
 		 __func__, port, vlan->vid, vlan->flags);
@@ -1075,6 +1075,15 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 			NL_SET_ERR_MSG_MOD(extack, "VLAN is in use by a bridge with another VLAN protocol");
 			return -EBUSY;
 		}
+
+		mst_slot = otto_stp_slot_check(priv, dsa_to_port(ds, port), vlan->vid,
+					       info.member_ports, info.fid);
+		if (mst_slot < 0) {
+			mutex_unlock(&priv->reg_mutex);
+			return mst_slot;
+		}
+		info.fid = mst_slot;
+
 		if (bridge_dev && otto_vlan_has_other_bridge(ds, info.member_ports, bridge_dev))
 			otto_fdb_vlan_macs_drop(priv, vlan->vid);
 		priv->vlan_proto[vlan->vid] = proto;
