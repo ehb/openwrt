@@ -607,10 +607,7 @@ static int otto_pie_row_write(struct otto_dsa_priv *priv, int idx, struct pie_ru
 	lockdep_assert_held(&priv->pie_mutex);
 
 	if (pr && pr->valid) {
-		if (cfg->rule_fields)
-			otto_pie_write_fixed_fields(cfg, r, pr);
-		else
-			cfg->write_fixed_fields(r, pr);
+		otto_pie_write_fixed_fields(cfg, r, pr);
 		otto_pie_write_templated(cfg, r, pr, otto_pie_row_fields(priv, idx, pr->key.tid));
 		err = cfg->write_action(r, pr);
 		if (err)
@@ -1613,93 +1610,70 @@ static int otto_pie_930x_setup_sip_selectors(struct otto_dsa_priv *priv)
 	return 0;
 }
 
-static void otto_pie_930x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
+static const struct packed_field_u16 rtl930x_match_fields[] = {
+	PIE_MATCH_BIT(23, stacking_port),
+	PIE_MATCH_BITS(22, 16, spn),
+	PIE_MATCH_BIT(1, igr_normal_port),
+	PIE_MATCH_BIT(0, tid),
+};
+
+static const struct packed_field_u16 rtl930x_rule_fields[] = {
+	PIE_BIT(175, valid),
+	PIE_BIT(174, cond_not),
+	PIE_BIT(173, cond_and1),
+	PIE_BIT(172, cond_and2),
+	PIE_BIT(165, bypass_sel),
+	PIE_BIT(164, nopri_sel),
+	PIE_BIT(163, tagst_sel),
+	PIE_BIT(161, ovid_sel),
+	PIE_BIT(159, ivid_sel),
+	PIE_BIT(158, meter_sel),
+	PIE_BIT(157, mir_sel),
+	PIE_BIT(156, log_sel),
+	PIE_BIT(155, fwd_sel),
+	PIE_BITS(148, 146, fwd_act),
+	PIE_BITS(141, 131, fwd_data),
+	PIE_BIT(127, log_octets),
+	PIE_BITS(126, 119, meter_data),
+	PIE_BITS(118, 117, ivid_act),
+	PIE_BITS(116, 105, ivid_data),
+	PIE_BITS(95, 94, ovid_act),
+	PIE_BITS(93, 82, ovid_data),
+	PIE_BITS(71, 70, mir_data),
+	PIE_BITS(63, 60, tagst_data),
+	PIE_BITS(59, 57, nopri_data),
+	PIE_BIT(48, bypass_ibc_sc),
+};
+
+/* What only the first phase has. On RTL93xx bypass_all is the ingress filter of the VLAN, and
+ * content_too_deep takes the bit of dmac_hit_sw, so pack it after that.
+ */
+static const struct packed_field_u16 rtl930x_vacl_fields[] = {
+	PIE_BIT(406, key.content_too_deep),
+	PIE_BIT(190, mask.content_too_deep),
+	PIE_BIT(143, fwd_sa_lrn),
+	PIE_BIT(50, bypass_all),
+	PIE_BIT(49, bypass_igr_stp),
+};
+
+static int otto_pie_930x_write_action(u32 r[], struct pie_rule *pr)
 {
-	r[6] = pr->key.stacking_port ? BIT(31) : 0;
-	r[6] |= ((u32)(pr->key.spn & 0x7f)) << 24;
-	r[6] |= pr->key.mgnt_vlan ? BIT(23) : 0;
-	if (pr->phase == PHASE_IACL)
-		r[6] |= pr->key.dmac_hit_sw ? BIT(22) : 0;
-	else
-		r[6] |= pr->key.content_too_deep ? BIT(22) : 0;
-	r[6] |= pr->key.not_first_frag ? BIT(21) : 0;
-	r[6] |= ((u32)(pr->key.frame_type_l4 & 0x7)) << 18;
-	r[6] |= ((u32)(pr->key.frame_type & 0x3)) << 16;
-	r[6] |= pr->key.otag_fmt ? BIT(15) : 0;
-	r[6] |= pr->key.itag_fmt ? BIT(14) : 0;
-	r[6] |= pr->key.otag_exist ? BIT(13) : 0;
-	r[6] |= pr->key.itag_exist ? BIT(12) : 0;
-	r[6] |= ((u32)(pr->key.frame_type_l2 & 0x3)) << 10;
-	r[6] |= pr->key.igr_normal_port ? BIT(9) : 0;
-	r[6] |= ((u32)(pr->key.tid & 0x1)) << 8;
+	if (pr->phase == PHASE_VACL)
+		otto_pie_fields_put(&otto_pie_930x_cfg, r, 0, pr, rtl930x_vacl_fields,
+				    ARRAY_SIZE(rtl930x_vacl_fields));
 
-	r[12] |= pr->mask.stacking_port ? BIT(7) : 0;
-	r[12] |= (u32)(pr->mask.spn & 0x7f);
-	r[13] |= pr->mask.mgnt_vlan ? BIT(31) : 0;
-	if (pr->phase == PHASE_IACL)
-		r[13] |= pr->mask.dmac_hit_sw ? BIT(30) : 0;
-	else
-		r[13] |= pr->mask.content_too_deep ? BIT(30) : 0;
-	r[13] |= pr->mask.not_first_frag ? BIT(29) : 0;
-	r[13] |= ((u32)(pr->mask.frame_type_l4 & 0x7)) << 26;
-	r[13] |= ((u32)(pr->mask.frame_type & 0x3)) << 24;
-	r[13] |= pr->mask.otag_fmt ? BIT(23) : 0;
-	r[13] |= pr->mask.itag_fmt ? BIT(22) : 0;
-	r[13] |= pr->mask.otag_exist ? BIT(21) : 0;
-	r[13] |= pr->mask.itag_exist ? BIT(20) : 0;
-	r[13] |= ((u32)(pr->mask.frame_type_l2 & 0x3)) << 18;
-	r[13] |= pr->mask.igr_normal_port ? BIT(17) : 0;
-	r[13] |= ((u32)(pr->mask.tid & 0x1)) << 16;
-
-	r[13] |= pr->valid ? BIT(15) : 0;
-	r[13] |= pr->cond_not ? BIT(14) : 0;
-	r[13] |= pr->cond_and1 ? BIT(13) : 0;
-	r[13] |= pr->cond_and2 ? BIT(12) : 0;
-}
-
-static int otto_pie_930x_write_action(u32 r[],  struct pie_rule *pr)
-{
 	/* Either drop or forward */
 	if (pr->drop) {
-		r[14] |= BIT(24) | BIT(25) | BIT(26); /* Do Green, Yellow and Red drops */
-		/* Actually DROP, not PERMIT in Green / Yellow / Red */
-		r[14] |= BIT(23) | BIT(22) | BIT(21);
+		r[14] &= ~(BIT(27) | GENMASK(20, 18));
+		/* Green, yellow and red: select the action, and DROP, not PERMIT */
+		r[14] |= GENMASK(26, 24) | GENMASK(23, 21);
 	} else {
-		r[14] |= pr->fwd_sel ? BIT(27) : 0;
-		r[14] |= pr->fwd_act << 18;
 		/* The SDK calls this bit FWD_SEL, and our fwd_sel ACT_MSK_FWD.
 		 * It lets the forward action overwrite any drop. Without
 		 * ACT_MSK_FWD there is no forward action and it does nothing,
 		 * so the companion row of a pair can have it set.
 		 */
 		r[14] |= BIT(14);
-	}
-	if (pr->phase == PHASE_VACL)
-		r[14] |= pr->fwd_sa_lrn ? BIT(15) : 0;
-	r[13] |= pr->bypass_sel ? BIT(5) : 0;
-	r[13] |= pr->nopri_sel ? BIT(4) : 0;
-	r[13] |= pr->tagst_sel ? BIT(3) : 0;
-	r[13] |= pr->ovid_sel ? BIT(1) : 0;
-	r[14] |= pr->ivid_sel ? BIT(31) : 0;
-	r[14] |= pr->meter_sel ? BIT(30) : 0;
-	r[14] |= pr->mir_sel ? BIT(29) : 0;
-	r[14] |= pr->log_sel ? BIT(28) : 0;
-
-	r[14] |= ((u32)(pr->fwd_data & 0x7ff)) << 3;
-	r[15] |= pr->log_octets ? BIT(31) : 0;
-	r[15] |= (u32)(pr->meter_data & 0xff) << 23;
-
-	r[15] |= ((u32)(pr->ivid_act) & 0x3) << 21;
-	r[15] |= ((u32)(pr->ivid_data) & 0xfff) << 9;
-	r[16] |= ((u32)(pr->ovid_act) & 0x3) << 30;
-	r[16] |= ((u32)(pr->ovid_data) & 0xfff) << 18;
-	r[16] |= (pr->mir_data & 0x3) << 6;
-	r[17] |= ((u32)(pr->tagst_data) & 0xf) << 28;
-	r[17] |= ((u32)(pr->nopri_data) & 0x7) << 25;
-	r[17] |= pr->bypass_ibc_sc ? BIT(16) : 0;
-	if (pr->phase == PHASE_VACL) {
-		r[17] |= pr->bypass_igr_stp ? BIT(17) : 0;
-		r[17] |= pr->bypass_all ? BIT(18) : 0;	/* the ingress filter of the VLAN */
 	}
 
 	return 0;
@@ -1783,6 +1757,10 @@ static int otto_pie_930x_setup(struct otto_dsa_priv *priv)
 {
 	int err;
 
+	PIE_CHECK_FIELDS(rtl930x_match_fields, 4, 3);
+	PIE_CHECK_FIELDS(rtl930x_rule_fields, 25, 19 * sizeof(u32));
+	PIE_CHECK_FIELDS(rtl930x_vacl_fields, 5, 19 * sizeof(u32));
+
 	/* Assign blocks 0-7 to VACL phase (bit = 0), blocks 8-15 to IACL (bit = 1) */
 	err = regmap_write(priv->map, RTL930X_PIE_BLK_PHASE_CTRL, 0xff00);
 	if (err)
@@ -1851,6 +1829,11 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.tid_mask = 0x1,
 	.data_bit = 416,
 	.mask_bit = 200,
+	.match_bits = 24,
+	.match_fields = rtl930x_match_fields,
+	.n_match_fields = ARRAY_SIZE(rtl930x_match_fields),
+	.rule_fields = rtl930x_rule_fields,
+	.n_rule_fields = ARRAY_SIZE(rtl930x_rule_fields),
 	.blk_lookup_ctrl = RTL930X_PIE_BLK_LOOKUP_CTRL,
 	.clr_ctrl = RTL930X_PIE_CLR_CTRL,
 	.clr_to_shift = 12,
@@ -1860,7 +1843,6 @@ const struct otto_pie_cfg otto_pie_930x_cfg = {
 	.rule_template = otto_pie_930x_rule_template,
 	.setup = otto_pie_930x_setup,
 	.write_action = otto_pie_930x_write_action,
-	.write_fixed_fields = otto_pie_930x_write_fixed_fields,
 	.tc_block_status = otto_pie_930x_tc_block_status,
 };
 
@@ -1898,88 +1880,70 @@ static const u8 rtl931x_fixed_templates[][N_FIXED_FIELDS_RTL931X] = {
 	},
 };
 
-static void otto_pie_931x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
+/* No source port here */
+static const struct packed_field_u16 rtl931x_match_fields[] = {
+	PIE_MATCH_BIT(1, igr_normal_port),
+	PIE_MATCH_BIT(0, tid),
+};
+
+static const struct packed_field_u16 rtl931x_rule_fields[] = {
+	PIE_BIT(223, valid),
+	PIE_BIT(222, cond_not),
+	PIE_BIT(221, cond_and1),
+	PIE_BIT(220, cond_and2),
+	PIE_BIT(219, meter_sel),
+	PIE_BIT(218, log_sel),
+	PIE_BIT(213, nopri_sel),
+	PIE_BIT(212, tagst_sel),
+	PIE_BIT(210, ovid_sel),
+	PIE_BIT(208, ivid_sel),
+	PIE_BIT(207, mir_sel),
+	PIE_BIT(206, fwd_sel),
+	PIE_BIT(202, bypass_sel),
+	PIE_BITS(198, 190, meter_data),
+	PIE_BITS(186, 184, fwd_act),
+	PIE_BITS(164, 163, mir_data),
+	PIE_BITS(162, 161, ivid_act),
+	PIE_BITS(160, 149, ivid_data),
+	PIE_BITS(143, 142, ovid_act),
+	PIE_BITS(141, 130, ovid_data),
+	PIE_BITS(94, 91, tagst_data),
+	PIE_BITS(90, 88, nopri_data),
+};
+
+static const struct packed_field_u16 rtl931x_vacl_fields[] = {
+	PIE_BIT(478, key.content_too_deep),
+	PIE_BIT(238, mask.content_too_deep),
+	PIE_BIT(182, fwd_sa_lrn),
+	PIE_BITS(180, 166, fwd_data),
+	PIE_BIT(63, bypass_all),
+	PIE_BIT(62, bypass_igr_stp),
+	PIE_BIT(61, bypass_ibc_sc),
+};
+
+static const struct packed_field_u16 rtl931x_iacl_fields[] = {
+	PIE_BITS(180, 169, fwd_data),
+	PIE_BIT(63, bypass_ibc_sc),
+};
+
+static int otto_pie_931x_write_action(u32 r[], struct pie_rule *pr)
 {
-	r[7] |= pr->key.mgnt_vlan ? BIT(31) : 0;
-	if (pr->phase == PHASE_IACL)
-		r[7] |= pr->key.dmac_hit_sw ? BIT(30) : 0;
+	if (pr->phase == PHASE_VACL)
+		otto_pie_fields_put(&otto_pie_931x_cfg, r, 0, pr, rtl931x_vacl_fields,
+				    ARRAY_SIZE(rtl931x_vacl_fields));
 	else
-		r[7] |= pr->key.content_too_deep ? BIT(30) : 0;
-	r[7] |= pr->key.not_first_frag ? BIT(29) : 0;
-	r[7] |= ((u32)(pr->key.frame_type_l4 & 0x7)) << 26;
-	r[7] |= ((u32)(pr->key.frame_type & 0x3)) << 24;
-	r[7] |= pr->key.otag_fmt ? BIT(23) : 0;
-	r[7] |= pr->key.itag_fmt ? BIT(22) : 0;
-	r[7] |= pr->key.otag_exist ? BIT(21) : 0;
-	r[7] |= pr->key.itag_exist ? BIT(20) : 0;
-	r[7] |= ((u32)(pr->key.frame_type_l2 & 0x3)) << 18;
-	r[7] |= pr->key.igr_normal_port ? BIT(17) : 0;
-	r[7] |= ((u32)(pr->key.tid & 0x1)) << 16;
+		otto_pie_fields_put(&otto_pie_931x_cfg, r, 0, pr, rtl931x_iacl_fields,
+				    ARRAY_SIZE(rtl931x_iacl_fields));
 
-	r[14] |= pr->mask.mgnt_vlan ? BIT(15) : 0;
-	if (pr->phase == PHASE_IACL)
-		r[14] |= pr->mask.dmac_hit_sw ? BIT(14) : 0;
-	else
-		r[14] |= pr->mask.content_too_deep ? BIT(14) : 0;
-	r[14] |= pr->mask.not_first_frag ? BIT(13) : 0;
-	r[14] |= ((u32)(pr->mask.frame_type_l4 & 0x7)) << 10;
-	r[14] |= ((u32)(pr->mask.frame_type & 0x3)) << 8;
-	r[14] |= pr->mask.otag_fmt ? BIT(7) : 0;
-	r[14] |= pr->mask.itag_fmt ? BIT(6) : 0;
-	r[14] |= pr->mask.otag_exist ? BIT(5) : 0;
-	r[14] |= pr->mask.itag_exist ? BIT(4) : 0;
-	r[14] |= ((u32)(pr->mask.frame_type_l2 & 0x3)) << 2;
-	r[14] |= pr->mask.igr_normal_port ? BIT(1) : 0;
-	r[14] |= (u32)(pr->mask.tid & 0x1);
-
-	r[15] |= pr->valid ? BIT(31) : 0;
-	r[15] |= pr->cond_not ? BIT(30) : 0;
-	r[15] |= pr->cond_and1 ? BIT(29) : 0;
-	r[15] |= pr->cond_and2 ? BIT(28) : 0;
-}
-
-static int otto_pie_931x_write_action(u32 r[],  struct pie_rule *pr)
-{
 	/* Either drop or forward */
 	if (pr->drop) {
-		r[15] |= BIT(11) | BIT(12) | BIT(13); /* Do Green, Yellow and Red drops */
-		/* Actually DROP, not PERMIT in Green / Yellow / Red */
-		r[16] |= BIT(27) | BIT(28) | BIT(29);
+		r[15] &= ~BIT(14);
+		r[16] &= ~GENMASK(26, 24);
+		/* Green, yellow and red: select the action, and DROP, not PERMIT */
+		r[15] |= GENMASK(13, 11);
+		r[16] |= GENMASK(29, 27);
 	} else {
-		r[15] |= pr->fwd_sel ? BIT(14) : 0;
-		r[16] |= pr->fwd_act << 24;
 		r[16] |= BIT(21); /* We overwrite any drop */
-	}
-	if (pr->phase == PHASE_VACL)
-		r[16] |= pr->fwd_sa_lrn ? BIT(22) : 0;
-	r[15] |= pr->bypass_sel ? BIT(10) : 0;
-	r[15] |= pr->nopri_sel ? BIT(21) : 0;
-	r[15] |= pr->tagst_sel ? BIT(20) : 0;
-	r[15] |= pr->ovid_sel ? BIT(18) : 0;
-	r[15] |= pr->ivid_sel ? BIT(16) : 0;
-	r[15] |= pr->meter_sel ? BIT(27) : 0;
-	r[15] |= pr->mir_sel ? BIT(15) : 0;
-	r[15] |= pr->log_sel ? BIT(26) : 0;
-
-	r[15] |= (pr->meter_data >> 2) & 0x7f;
-	r[16] |= (u32)(pr->meter_data & 0x3) << 30;
-	r[16] |= (pr->mir_data & 0x3) << 3;
-	r[16] |= (pr->ivid_act & 0x3) << 1;
-	r[16] |= (pr->ivid_data >> 11) & 0x1;
-	r[17] |= (u32)(pr->ivid_data & 0x7ff) << 21;
-	r[17] |= (u32)(pr->ovid_act & 0x3) << 14;
-	r[17] |= (u32)(pr->ovid_data & 0xfff) << 2;
-	r[19] |= (u32)(pr->tagst_data & 0xf) << 27;
-	r[19] |= (u32)(pr->nopri_data & 0x7) << 24;
-
-	if (pr->phase == PHASE_VACL) {
-		r[16] |= (u32)(pr->fwd_data & 0x7fff) << 6;
-		r[20] |= pr->bypass_ibc_sc ? BIT(29) : 0;
-		r[20] |= pr->bypass_igr_stp ? BIT(30) : 0;
-		r[20] |= pr->bypass_all ? BIT(31) : 0;	/* the ingress filter of the VLAN */
-	} else {
-		r[16] |= (u32)(pr->fwd_data & 0xfff) << 9;
-		r[20] |= pr->bypass_ibc_sc ? BIT(31) : 0;
 	}
 
 	return 0;
@@ -1998,6 +1962,11 @@ static int otto_pie_931x_rule_template(struct otto_dsa_priv *priv, const struct 
 static int otto_pie_931x_setup(struct otto_dsa_priv *priv)
 {
 	int err;
+
+	PIE_CHECK_FIELDS(rtl931x_match_fields, 2, 2);
+	PIE_CHECK_FIELDS(rtl931x_rule_fields, 22, PIE_ENTRY_WORDS * sizeof(u32));
+	PIE_CHECK_FIELDS(rtl931x_vacl_fields, 7, PIE_ENTRY_WORDS * sizeof(u32));
+	PIE_CHECK_FIELDS(rtl931x_iacl_fields, 2, PIE_ENTRY_WORDS * sizeof(u32));
 
 	/* Assign first half blocks 0-7 to VACL phase, second half to IACL */
 	/* 3 bits are used for each block, values for PIE blocks are */
@@ -2043,6 +2012,11 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.tid_mask = 0x1,
 	.data_bit = 480,
 	.mask_bit = 240,
+	.match_bits = 16,
+	.match_fields = rtl931x_match_fields,
+	.n_match_fields = ARRAY_SIZE(rtl931x_match_fields),
+	.rule_fields = rtl931x_rule_fields,
+	.n_rule_fields = ARRAY_SIZE(rtl931x_rule_fields),
 	.blk_lookup_ctrl = RTL931X_PIE_BLK_LOOKUP_CTRL,
 	.clr_ctrl = RTL931X_PIE_CLR_CTRL,
 	.clr_to_shift = 13,
@@ -2052,5 +2026,4 @@ const struct otto_pie_cfg otto_pie_931x_cfg = {
 	.rule_template = otto_pie_931x_rule_template,
 	.setup = otto_pie_931x_setup,
 	.write_action = otto_pie_931x_write_action,
-	.write_fixed_fields = otto_pie_931x_write_fixed_fields,
 };

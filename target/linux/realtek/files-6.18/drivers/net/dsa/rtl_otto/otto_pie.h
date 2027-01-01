@@ -103,8 +103,7 @@ struct otto_pie_cfg {
 	u32 blk_pwr_ctrl;	/* register with a bit for each block that powers it on */
 	u32 meter_glb_ctrl;	/* register whose bit 0 includes the gap between frames in metering */
 
-	/* What a row has besides the fields of a template. Only RTL83xx reads rows. */
-	void (*write_fixed_fields)(u32 r[], struct pie_rule *pr);
+	/* What the tables do not say. Only RTL83xx reads rows. */
 	int (*write_action)(u32 r[], struct pie_rule *pr);
 	int (*read_action)(u32 r[], struct pie_rule *pr);
 
