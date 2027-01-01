@@ -19,10 +19,6 @@
 #define RTL838X_VLAN_L2_UNKN_MC_FLD(pmsk)	(pmsk << 1)
 #define RTL838X_VLAN_IP4_UNKN_MC_FLD(pmsk)	(pmsk << 10)
 #define RTL838X_VLAN_IP6_UNKN_MC_FLD(pmsk)	(pmsk << 19)
-#define RTL838X_VLAN_L2_LEARN_EN_R(p)		(p & RTL838X_VLAN_L2_LEARN_EN(1))
-#define RTL838X_VLAN_L2_UNKN_MC_FLD_PMSK(p)	((p >> 1) & (MAX_MC_PMASKS - 1))
-#define RTL838X_VLAN_IP4_UNKN_MC_FLD_PMSK(p)	((p >> 10) & (MAX_MC_PMASKS - 1))
-#define RTL838X_VLAN_IP6_UNKN_MC_FLD_PMSK(p)	((p >> 19) & (MAX_MC_PMASKS - 1))
 #define RTL839X_VLAN_PORT_AFT			(0x2600)
 #define RTL839X_VLAN_PROFILE(idx)		(0x25C0 + (((idx) << 3)))
 #define RTL839X_VLAN_PORT_PB_VLAN		(0x26D8)
@@ -30,20 +26,12 @@
 #define RTL839X_VLAN_L2_UNKN_MC_FLD(pmsk)	(pmsk << 1)
 #define RTL839X_VLAN_IP4_UNKN_MC_FLD(pmsk)	(pmsk << 13)
 #define RTL839X_VLAN_IP6_UNKN_MC_FLD(pmsk)	(pmsk)
-#define RTL839X_VLAN_L2_LEARN_EN_R(p)		(p[1] & RTL839X_VLAN_L2_LEARN_EN(1))
-#define RTL839X_VLAN_L2_UNKN_MC_FLD_PMSK(p)	((p[1] >> 1) & (MAX_MC_PMASKS - 1))
-#define RTL839X_VLAN_IP4_UNKN_MC_FLD_PMSK(p)	((p[1] >> 13) & (MAX_MC_PMASKS - 1))
-#define RTL839X_VLAN_IP6_UNKN_MC_FLD_PMSK(p)	((p[0]) & (MAX_MC_PMASKS - 1))
 #define RTL930X_VLAN_PORT_AFT			(0x8260)
 #define RTL930X_VLAN_PROFILE_SET(idx)		(0x9c60 + (((idx) * 20)))
 #define RTL930X_VLAN_PORT_PB_VLAN		(0x82D8)
 #define RTL930X_VLAN_L2_UNKN_MC_FLD(pmsk)	(pmsk)
 #define RTL930X_VLAN_IP4_UNKN_MC_FLD(pmsk)	(pmsk)
 #define RTL930X_VLAN_IP6_UNKN_MC_FLD(pmsk)	(pmsk)
-#define RTL930X_VLAN_L2_LEARN_EN_R(p)		(p[0] & (3 << 21))
-#define RTL930X_VLAN_L2_UNKN_MC_FLD_PMSK(p)	(p[2] & RTL930X_MC_PMASK_ALL_PORTS)
-#define RTL930X_VLAN_IP4_UNKN_MC_FLD_PMSK(p)	(p[3] & RTL930X_MC_PMASK_ALL_PORTS)
-#define RTL930X_VLAN_IP6_UNKN_MC_FLD_PMSK(p)	(p[4] & RTL930X_MC_PMASK_ALL_PORTS)
 #define RTL931X_VLAN_PORT_AFT			(0x9400)
 #define RTL931X_VLAN_PROFILE_SET(idx)		(0x9800 + (((idx) * 28)))
 #define RTL931X_VLAN_PORT_IGR_CTRL		(0x94E8)
@@ -53,10 +41,6 @@
 #define RTL931X_VLAN_IP4_UNKN_MC_FLD_L(pmsk)	(pmsk & GENMASK_ULL(31, 0))
 #define RTL931X_VLAN_IP6_UNKN_MC_FLD_H(pmsk)	(((u64)pmsk) >> 32)
 #define RTL931X_VLAN_IP6_UNKN_MC_FLD_L(pmsk)	(pmsk & GENMASK_ULL(31, 0))
-#define RTL931X_VLAN_L2_LEARN_EN_R(p)		(p[0] & (3 << 14))
-#define RTL931X_VLAN_L2_UNKN_MC_FLD_PMSK(p)	((((u64)p[1]) << 32 | p[2]) & RTL931X_MC_PMASK_ALL_PORTS)
-#define RTL931X_VLAN_IP4_UNKN_MC_FLD_PMSK(p)	((((u64)p[3]) << 32 | p[4]) & RTL931X_MC_PMASK_ALL_PORTS)
-#define RTL931X_VLAN_IP6_UNKN_MC_FLD_PMSK(p)	((((u64)p[5]) << 32 | p[6]) & RTL931X_MC_PMASK_ALL_PORTS)
 #define RTL838X_VLAN_PORT_FWD			(0x3A78)
 #define RTL839X_VLAN_PORT_FWD			(0x27AC)
 #define RTL930X_VLAN_PORT_FWD			(0x834C)
@@ -353,7 +337,6 @@ void otto_vlan_setup(struct otto_dsa_priv *priv)
 	pr_info("In %s\n", __func__);
 
 	priv->vlan->profile_setup(priv, 0);
-	priv->vlan->profile_dump(priv, 0);
 
 	if (priv->vlan->qinq_setup)
 		priv->vlan->qinq_setup(priv);
@@ -457,29 +440,6 @@ static void otto_vlan_838x_port_forward_on_inner(struct otto_dsa_priv *priv, int
 			   BIT(port), !is_set);
 }
 
-static int otto_vlan_838x_profile_get(struct otto_dsa_priv *priv, int idx,
-				      struct otto_vlan_profile *profile)
-{
-	u32 p;
-
-	if (idx < 0 || idx > RTL838X_VLAN_PROFILE_MAX)
-		return -EINVAL;
-
-	regmap_read(priv->map, RTL838X_VLAN_PROFILE(idx), &p);
-
-	*profile = (struct otto_vlan_profile) {
-		.l2_learn = RTL838X_VLAN_L2_LEARN_EN_R(p),
-		.unkn_mc_fld.pmsks_idx = {
-			.l2 = RTL838X_VLAN_L2_UNKN_MC_FLD_PMSK(p),
-			.ip = RTL838X_VLAN_IP4_UNKN_MC_FLD_PMSK(p),
-			.ip6 = RTL838X_VLAN_IP6_UNKN_MC_FLD_PMSK(p),
-		},
-		.pmsk_is_idx = 1,
-	};
-
-	return 0;
-}
-
 static void otto_vlan_838x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
 	u32 p = RTL838X_VLAN_L2_LEARN_EN(1) |
@@ -540,19 +500,6 @@ static void otto_vlan_838x_port_qinq_set(struct otto_dsa_priv *priv, int port, b
 				RTL838X_VLAN_PORT_TAG_KEEP_FORMAT) |
 		     FIELD_PREP(RTL838X_VLAN_PORT_TAG_STS_CTRL_IGR_P_ITAG_KEEP_MASK,
 				RTL838X_VLAN_PORT_TAG_KEEP_FORMAT));
-}
-
-static void otto_vlan_838x_profile_dump(struct otto_dsa_priv *priv, int idx)
-{
-	struct otto_vlan_profile p;
-
-	if (otto_vlan_838x_profile_get(priv, idx, &p) < 0)
-		return;
-
-	dev_dbg(priv->dev,
-		"VLAN profile %d: L2 learning: %d, UNKN L2MC FLD PMSK %d, UNKN IPMC FLD PMSK %d, UNKN IPv6MC FLD PMSK: %d\n", idx,
-		p.l2_learn, p.unkn_mc_fld.pmsks_idx.l2,
-		p.unkn_mc_fld.pmsks_idx.ip, p.unkn_mc_fld.pmsks_idx.ip6);
 }
 
 /* RTL839x VLAN operations */
@@ -629,30 +576,6 @@ static void otto_vlan_839x_port_forward_on_inner(struct otto_dsa_priv *priv, int
 			   BIT(port % 32), !is_set);
 }
 
-static int otto_vlan_839x_profile_get(struct otto_dsa_priv *priv, int idx,
-				      struct otto_vlan_profile *profile)
-{
-	u32 p[2];
-
-	if (idx < 0 || idx > RTL839X_VLAN_PROFILE_MAX)
-		return -EINVAL;
-
-	regmap_read(priv->map, RTL839X_VLAN_PROFILE(idx), &p[0]);
-	regmap_read(priv->map, RTL839X_VLAN_PROFILE(idx) + 4, &p[1]);
-
-	*profile = (struct otto_vlan_profile) {
-		.l2_learn = RTL839X_VLAN_L2_LEARN_EN_R(p),
-		.unkn_mc_fld.pmsks_idx = {
-			.l2 = RTL839X_VLAN_L2_UNKN_MC_FLD_PMSK(p),
-			.ip = RTL839X_VLAN_IP4_UNKN_MC_FLD_PMSK(p),
-			.ip6 = RTL839X_VLAN_IP6_UNKN_MC_FLD_PMSK(p),
-		},
-		.pmsk_is_idx = 1,
-	};
-
-	return 0;
-}
-
 static void otto_vlan_839x_profile_setup(struct otto_dsa_priv *priv, int profile)
 {
 	u32 p[2] = { 0, 0 };
@@ -664,25 +587,6 @@ static void otto_vlan_839x_profile_setup(struct otto_dsa_priv *priv, int profile
 
 	regmap_write(priv->map, RTL839X_VLAN_PROFILE(profile), p[0]);
 	regmap_write(priv->map, RTL839X_VLAN_PROFILE(profile) + 4, p[1]);
-}
-
-static void otto_vlan_839x_profile_dump(struct otto_dsa_priv *priv, int idx)
-{
-	struct otto_vlan_profile p;
-	u32 raw[2];
-
-	if (otto_vlan_839x_profile_get(priv, idx, &p) < 0)
-		return;
-
-	regmap_read(priv->map, RTL839X_VLAN_PROFILE(idx), &raw[0]);
-	regmap_read(priv->map, RTL839X_VLAN_PROFILE(idx) + 4, &raw[1]);
-
-	dev_dbg(priv->dev,
-		"VLAN profile %d: L2 learning: %d, UNKN L2MC FLD PMSK %d, UNKN IPMC FLD PMSK %d, UNKN IPv6MC FLD PMSK: %d\n"
-		"VLAN profile %d: raw %08x, %08x\n", idx,
-		p.l2_learn, p.unkn_mc_fld.pmsks_idx.l2,
-		p.unkn_mc_fld.pmsks_idx.ip, p.unkn_mc_fld.pmsks_idx.ip6, idx,
-		raw[0], raw[1]);
 }
 
 static void otto_vlan_839x_port_keep_tag_set(struct otto_dsa_priv *priv, int port, bool keep_outer,
@@ -772,61 +676,6 @@ static void otto_vlan_930x_set_tagged(u32 vlan, struct otto_vlan_info *info)
 	buf[0] = v;
 	buf[1] = w;
 	otto_table_write(RTL9300_TBL_VLAN, vlan, &buf);
-}
-
-static int otto_vlan_930x_profile_get(struct otto_dsa_priv *priv, int idx,
-				      struct otto_vlan_profile *profile)
-{
-	u32 p[5];
-
-	if (idx < 0 || idx > RTL930X_VLAN_PROFILE_MAX)
-		return -EINVAL;
-
-	for (int i = 0; i < 5; i++)
-		regmap_read(priv->map, RTL930X_VLAN_PROFILE_SET(idx) + i * 4, &p[i]);
-
-	*profile = (struct otto_vlan_profile) {
-		.l2_learn = RTL930X_VLAN_L2_LEARN_EN_R(p),
-		.unkn_mc_fld.pmsks = {
-			.l2 = RTL930X_VLAN_L2_UNKN_MC_FLD_PMSK(p),
-			.ip = RTL930X_VLAN_IP4_UNKN_MC_FLD_PMSK(p),
-			.ip6 = RTL930X_VLAN_IP6_UNKN_MC_FLD_PMSK(p),
-		},
-		.pmsk_is_idx = 0,
-		.routing_ipuc = p[0] & BIT(17),
-		.routing_ip6uc = p[0] & BIT(16),
-		.routing_ipmc = p[0] & BIT(13),
-		.routing_ip6mc = p[0] & BIT(12),
-		.bridge_ipmc = p[0] & BIT(15),
-		.bridge_ip6mc = p[0] & BIT(14),
-	};
-
-	return 0;
-}
-
-static void otto_vlan_930x_profile_dump(struct otto_dsa_priv *priv, int idx)
-{
-	struct otto_vlan_profile p;
-	u32 raw[5];
-
-	if (otto_vlan_930x_profile_get(priv, idx, &p) < 0)
-		return;
-
-	for (int i = 0; i < 5; i++)
-		regmap_read(priv->map, RTL930X_VLAN_PROFILE_SET(idx) + i * 4, &raw[i]);
-
-	dev_dbg(priv->dev,
-		"VLAN %d: L2 learn: %d; Unknown MC PMasks: L2 %llx, IPv4 %llx, IPv6: %llx\n"
-		"  Routing enabled: IPv4 UC %c, IPv6 UC %c, IPv4 MC %c, IPv6 MC %c\n"
-		"  Bridge enabled: IPv4 MC %c, IPv6 MC %c\n"
-		"VLAN profile %d: raw %08x %08x %08x %08x %08x\n",
-		idx, p.l2_learn, p.unkn_mc_fld.pmsks.l2,
-		p.unkn_mc_fld.pmsks.ip, p.unkn_mc_fld.pmsks.ip6,
-		p.routing_ipuc ? 'y' : 'n', p.routing_ip6uc ? 'y' : 'n',
-		p.routing_ipmc ? 'y' : 'n', p.routing_ip6mc ? 'y' : 'n',
-		p.bridge_ipmc ? 'y' : 'n', p.bridge_ip6mc ? 'y' : 'n', idx,
-		raw[0], raw[1], raw[2] & 0x1FFFFFFF, raw[3] & 0x1FFFFFFF,
-		raw[4] & 0x1FFFFFFF);
 }
 
 static void otto_vlan_930x_set_untagged(u32 vlan, u64 portmask)
@@ -937,42 +786,6 @@ static void otto_vlan_931x_set_egr_filter(struct otto_dsa_priv *priv, int port,
 {
 	regmap_write_bits(priv->map, RTL931X_VLAN_PORT_EGR_FLTR + (((port >> 5) << 2)),
 			  BIT(port % 0x20), (u32)(state & 0x1) << (port % 0x20));
-}
-
-static int otto_vlan_931x_profile_get(struct otto_dsa_priv *priv, int idx,
-				      struct otto_vlan_profile *profile)
-{
-	u32 p[7];
-
-	if (idx < 0 || idx > RTL931X_VLAN_PROFILE_MAX)
-		return -EINVAL;
-
-	for (int i = 0; i < 7; i++)
-		regmap_read(priv->map, RTL931X_VLAN_PROFILE_SET(idx) + i * 4, &p[i]);
-
-	*profile = (struct otto_vlan_profile) {
-		.l2_learn = RTL931X_VLAN_L2_LEARN_EN_R(p),
-		.unkn_mc_fld.pmsks = {
-			.l2 = RTL931X_VLAN_L2_UNKN_MC_FLD_PMSK(p),
-			.ip = RTL931X_VLAN_IP4_UNKN_MC_FLD_PMSK(p),
-			.ip6 = RTL931X_VLAN_IP6_UNKN_MC_FLD_PMSK(p),
-		},
-	};
-
-	return 0;
-}
-
-static void otto_vlan_931x_profile_dump(struct otto_dsa_priv *priv, int idx)
-{
-	struct otto_vlan_profile p;
-
-	if (otto_vlan_931x_profile_get(priv, idx, &p) < 0)
-		return;
-
-	dev_dbg(priv->dev,
-		"VLAN %d: L2 learning: %d, L2 Unknown MultiCast Field %llx, IPv4 Unknown MultiCast Field %llx, IPv6 Unknown MultiCast Field: %llx\n",
-		idx, p.l2_learn, p.unkn_mc_fld.pmsks.l2,
-		p.unkn_mc_fld.pmsks.ip, p.unkn_mc_fld.pmsks.ip6);
 }
 
 static void otto_vlan_931x_tables_read(u32 vlan, struct otto_vlan_info *info)
@@ -1418,7 +1231,6 @@ const struct otto_vlan_cfg otto_vlan_838x_cfg = {
 	.port_keep_tag_set = otto_vlan_838x_port_keep_tag_set,
 	.port_pvid_set = otto_vlan_838x_port_pvid_set,
 	.port_qinq_set = otto_vlan_838x_port_qinq_set,
-	.profile_dump = otto_vlan_838x_profile_dump,
 	.profile_setup = otto_vlan_838x_profile_setup,
 	.set_egr_filter = otto_vlan_838x_set_egr_filter,
 	.set_tagged = otto_vlan_838x_set_tagged,
@@ -1436,7 +1248,6 @@ const struct otto_vlan_cfg otto_vlan_839x_cfg = {
 	.port_keep_tag_set = otto_vlan_839x_port_keep_tag_set,
 	.port_pvid_set = otto_vlan_839x_port_pvid_set,
 	.port_qinq_set = otto_vlan_839x_port_qinq_set,
-	.profile_dump = otto_vlan_839x_profile_dump,
 	.profile_setup = otto_vlan_839x_profile_setup,
 	.set_egr_filter = otto_vlan_839x_set_egr_filter,
 	.set_tagged = otto_vlan_839x_set_tagged,
@@ -1454,7 +1265,6 @@ const struct otto_vlan_cfg otto_vlan_930x_cfg = {
 	.port_keep_tag_set = otto_vlan_930x_port_keep_tag_set,
 	.port_pvid_set = otto_vlan_930x_port_pvid_set,
 	.port_qinq_set = otto_vlan_930x_port_qinq_set,
-	.profile_dump = otto_vlan_930x_profile_dump,
 	.profile_setup = otto_vlan_930x_profile_setup,
 	.qinq_setup = otto_vlan_930x_qinq_setup,
 	.set_egr_filter = otto_vlan_930x_set_egr_filter,
@@ -1473,7 +1283,6 @@ const struct otto_vlan_cfg otto_vlan_931x_cfg = {
 	.port_keep_tag_set = otto_vlan_931x_port_keep_tag_set,
 	.port_pvid_set = otto_vlan_931x_port_pvid_set,
 	.port_qinq_set = otto_vlan_931x_port_qinq_set,
-	.profile_dump = otto_vlan_931x_profile_dump,
 	.profile_setup = otto_vlan_931x_profile_setup,
 	.qinq_setup = otto_vlan_931x_qinq_setup,
 	.set_egr_filter = otto_vlan_931x_set_egr_filter,

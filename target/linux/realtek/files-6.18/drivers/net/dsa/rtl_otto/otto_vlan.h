@@ -14,20 +14,16 @@ struct otto_dsa_priv;
 #define RTL838X_VLAN_CTRL			(0x3a74)
 #define RTL838X_VLAN_PORT_EGR_FLTR		(0x3a84)
 #define RTL838X_VLAN_PORT_IGR_FLTR		(0x3a7c)
-#define RTL838X_VLAN_PROFILE_MAX		7
 
 #define RTL839X_VLAN_CTRL			(0x26d4)
 #define RTL839X_VLAN_PORT_EGR_FLTR		(0x27c4)
 #define RTL839X_VLAN_PORT_IGR_FLTR		(0x27b4)
-#define RTL839X_VLAN_PROFILE_MAX		7
 
 #define RTL930X_VLAN_PORT_EGR_FLTR		(0x83c8)
 #define RTL930X_VLAN_PORT_IGR_FLTR		(0x83c0)
-#define RTL930X_VLAN_PROFILE_MAX		7
 
 #define RTL931X_VLAN_PORT_EGR_FLTR		(0x96c4)
 #define RTL931X_VLAN_PORT_IGR_FLTR		(0x96b4)
-#define RTL931X_VLAN_PROFILE_MAX		15
 
 #define MAX_VLANS				4096
 
@@ -62,26 +58,6 @@ struct otto_vlan_info {
 	int l2_tunnel_list_id;
 };
 
-struct otto_vlan_profile {
-	union {
-		struct {
-			u64 l2;
-			u64 ip;
-			u64 ip6;
-		} pmsks;
-		struct {
-			u16 l2;
-			u16 ip;
-			u16 ip6;
-		} pmsks_idx;
-	} unkn_mc_fld;
-
-	int l2_learn;
-
-	u8 pmsk_is_idx:1, routing_ipuc:1, routing_ip6uc:1,
-	   routing_ipmc:1, routing_ip6mc:1, bridge_ipmc:1, bridge_ip6mc:1;
-};
-
 struct otto_vlan_cfg {
 	u32 port_aft;
 	u32 port_igr_fltr;
@@ -94,7 +70,6 @@ struct otto_vlan_cfg {
 				  bool keep_inner);
 	void (*port_pvid_set)(struct otto_dsa_priv *priv, int port, u16 pvid, bool all_frames);
 	void (*port_qinq_set)(struct otto_dsa_priv *priv, int port, bool enable);
-	void (*profile_dump)(struct otto_dsa_priv *priv, int index);
 	void (*profile_setup)(struct otto_dsa_priv *priv, int profile);
 	void (*qinq_setup)(struct otto_dsa_priv *priv);
 	void (*set_egr_filter)(struct otto_dsa_priv *priv, int port, enum egr_filter state);
