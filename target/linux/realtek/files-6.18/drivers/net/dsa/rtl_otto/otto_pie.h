@@ -25,8 +25,9 @@
 #define RTL930X_PIE_FLOW_FIRST	(3 * PIE_BLOCK_SIZE)
 #define RTL930X_PIE_FLOW_END	(16 * PIE_BLOCK_SIZE)
 
-struct pie_rule;
 struct otto_dsa_priv;
+struct packed_field_u16;
+struct pie_rule;
 
 /* What debugfs shows of a PIE block */
 struct otto_pie_tc_block {
@@ -87,6 +88,11 @@ struct otto_pie_cfg {
 	int mask_bit;		/* the same for the masks, not at the start of a word everywhere */
 	u8 spn_mask;		/* all bits of a source port */
 	u8 tid_mask;		/* all bits of the number of a template */
+	int match_bits;		/* the fields of struct pie_match start this far below field 0 */
+	const struct packed_field_u16 *match_fields;	/* those that are not the same everywhere */
+	int n_match_fields;
+	const struct packed_field_u16 *rule_fields;	/* the rest, of struct pie_rule */
+	int n_rule_fields;
 	bool icmp_swab;		/* ICMP type and code are swapped */
 	u32 blk_lookup_ctrl;	/* register with a bit for each block that turns its lookup on */
 	u32 clr_ctrl;		/* register that empties rows */
