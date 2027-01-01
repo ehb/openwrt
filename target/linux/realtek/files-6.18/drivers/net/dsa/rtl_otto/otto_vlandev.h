@@ -22,6 +22,7 @@ struct otto_vlandev_group {
 	u16 hw_vid;	/* in which the switch forwards between them */
 	u64 ports;
 	u64 want;	/* the same while otto_vlandev_sync() looks for them */
+	u64 open;	/* those of them that are not isolated in @br */
 };
 
 struct otto_vlandev {

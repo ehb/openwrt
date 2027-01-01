@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Gennaro Cimmino <gcimmino@rayonra.net>
  */
 
+#include <linux/bitfield.h>
 #include <linux/mutex.h>
 #include <linux/regmap.h>
 #include <net/dsa.h>
@@ -12,10 +13,20 @@
 
 #define RTL838X_L2_IGR_P_FLTR			(0x3354)
 #define RTL838X_PORT_ISO_CTRL			(0x4100)
+#define RTL838X_PORT_ISO_VB_CTRL		(0x4174)
+#define   RTL83XX_PORT_ISO_VB_FWD_VID		2
+#define RTL838X_PORT_ISO_VB_ISO_PM_CTRL		(0x4178)
 #define RTL839X_L2_IGR_P_FLTR			(0x3b6c)
 #define RTL839X_PORT_ISO_CTRL			(0x1400)
 #define RTL930X_L2_SRC_P_FLTR			(0x940c)
 #define RTL931X_L2_SRC_P_FLTR			(0xcda4)
+
+/* The last word of an entry of PORT_ISO_VB_ISO_PM_CTRL, the same in all families. RTL838x
+ * knows only one VID and ignores the upper one.
+ */
+#define OTTO_ISO_VB_VID_UPPER			GENMASK(24, 13)
+#define OTTO_ISO_VB_VID_LOWER			GENMASK(12, 1)
+#define OTTO_ISO_VB_VALID			BIT(0)
 
 /* While the filter of @port is on, the switch takes @port out of the ports a
  * bridged frame from it leaves through, whether the frame is flooded or not.
@@ -114,6 +125,24 @@ u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port)
 	return blocked;
 }
 
+/* In VLAN @vid the ports in @open, which has to hold that of the CPU, reach all others, the
+ * rest only them. A @vid of 0 frees entry @idx.
+ */
+void otto_iso_vlan_set(struct otto_dsa_priv *priv, int idx, u16 vid, u64 open)
+{
+	u32 entry[] = {
+		upper_32_bits(open),
+		lower_32_bits(open),
+		FIELD_PREP(OTTO_ISO_VB_VID_UPPER, vid) | FIELD_PREP(OTTO_ISO_VB_VID_LOWER, vid) |
+		FIELD_PREP(OTTO_ISO_VB_VALID, !!vid),
+	};
+	int words = DIV_ROUND_UP(priv->r->cpu_port + 1, 32) + 1;
+
+	regmap_write(priv->map, priv->iso->vlan_ctrl, RTL83XX_PORT_ISO_VB_FWD_VID);
+	regmap_bulk_write(priv->map, priv->iso->vlan_entries + idx * words * 4,
+			  &entry[3 - words], words);
+}
+
 /* The CPU port reaches the ports that are enabled */
 void otto_iso_cpu_port_sync(struct otto_dsa_priv *priv)
 {
@@ -156,6 +185,8 @@ const struct otto_iso_cfg otto_iso_838x_cfg = {
 	.port_ctrl = RTL838X_PORT_ISO_CTRL,
 	.set = otto_iso_83xx_set,
 	.src_port_filter = RTL838X_L2_IGR_P_FLTR,
+	.vlan_ctrl = RTL838X_PORT_ISO_VB_CTRL,
+	.vlan_entries = RTL838X_PORT_ISO_VB_ISO_PM_CTRL,
 };
 
 const struct otto_iso_cfg otto_iso_839x_cfg = {

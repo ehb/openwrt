@@ -14,6 +14,8 @@
  * The upper bridge has to know the same stations as the switch. So the port also traps the first
  * frame of a station that is new to it, and the switch forgets the ones the bridge forgets or
  * finds elsewhere.
+ *
+ * lan1.10 and lan2.10 can be isolated from each other: the switch knows that for each VID.
  */
 
 #include <linux/bitfield.h>
@@ -68,15 +70,23 @@ static void otto_vlandev_mc_fill(struct otto_dsa_priv *priv, const struct otto_p
 int otto_vlandev_init(struct otto_dsa_priv *priv)
 {
 	struct otto_vlandev *vd = &priv->vlandev;
+	int err;
 
-	return otto_pie_set_init(priv, &vd->rules, OTTO_PIE_VLANDEV, otto_vlandev_fill) ?:
-	       otto_pie_set_init(priv, &vd->mc_rules, OTTO_PIE_VLANDEV_MC, otto_vlandev_mc_fill);
+	err = otto_pie_set_init(priv, &vd->rules, OTTO_PIE_VLANDEV, otto_vlandev_fill) ?:
+	      otto_pie_set_init(priv, &vd->mc_rules, OTTO_PIE_VLANDEV_MC, otto_vlandev_mc_fill);
+	if (err || !vd->mc_rules.max)
+		return err;
+
+	for (int i = 0; i < OTTO_VLANDEV_GROUPS; i++)
+		otto_iso_vlan_set(priv, i, 0, 0);
+
+	return 0;
 }
 
 static bool otto_vlandev_plain(const struct net_device *brport)
 {
 	return br_port_flag_is_set(brport, BR_LEARNING) &&
-	       !br_port_flag_is_set(brport, BR_HAIRPIN_MODE | BR_ISOLATED | BR_PORT_LOCKED);
+	       !br_port_flag_is_set(brport, BR_HAIRPIN_MODE | BR_PORT_LOCKED);
 }
 
 /* The bridge that @upper, a VLAN device, is in does with its unicast frames what the switch does.
@@ -84,8 +94,11 @@ static bool otto_vlandev_plain(const struct net_device *brport)
  */
 static bool otto_vlandev_forwards(const struct net_device *upper)
 {
+	const struct net_device *brport = vlan_dev_priv(upper)->real_dev;
+
 	return (upper->flags & IFF_UP) && br_port_get_stp_state(upper) == BR_STATE_FORWARDING &&
-	       otto_vlandev_plain(upper) && otto_vlandev_plain(vlan_dev_priv(upper)->real_dev);
+	       otto_vlandev_plain(upper) && otto_vlandev_plain(brport) &&
+	       !br_port_flag_is_set(brport, BR_ISOLATED);
 }
 
 /* Whether @dev is a VLAN device with VLAN @vid on a port of @lower that the switch offloads */
@@ -163,7 +176,9 @@ static void otto_vlandev_uc_trap(struct otto_dsa_priv *priv, u64 ports, bool tra
 }
 
 /* Before the switch forwards for a port, all it must not flood is trapped, and until it no
- * longer does. After an error a rule can be missing until the next try.
+ * longer does. It knows which ports are isolated before that as well, and a group that ends
+ * keeps that until otto_vlandev_groups_settle(). After an error a rule can be missing until
+ * the next try.
  */
 static int otto_vlandev_write(struct otto_dsa_priv *priv)
 {
@@ -173,6 +188,10 @@ static int otto_vlandev_write(struct otto_dsa_priv *priv)
 
 	for (int i = 0; i < vd->mc_rules.n; i++)
 		want |= vd->mc_rules.want[i].ports;
+	for (int i = 0; i < OTTO_VLANDEV_GROUPS; i++)
+		if (vd->groups[i].want)
+			otto_iso_vlan_set(priv, i, vd->groups[i].hw_vid,
+					  vd->groups[i].open | BIT_ULL(priv->r->cpu_port));
 
 	otto_vlandev_uc_trap(priv, want, true);
 	err = otto_pie_set_grow(priv, &vd->mc_rules);
@@ -206,6 +225,7 @@ static bool otto_vlandev_groups_settle(struct otto_dsa_priv *priv)
 
 		g->ports = g->want;
 		if (!g->ports) {
+			otto_iso_vlan_set(priv, g - priv->vlandev.groups, 0, 0);
 			WRITE_ONCE(g->br, NULL);
 			clear_bit(g->hw_vid - OTTO_VLAN_RSV_START, &priv->bridge_vids_used);
 			room = true;
@@ -234,8 +254,10 @@ int otto_vlandev_sync(struct otto_dsa_priv *priv)
 	vd->full = false;
 	vd->rules.n = 0;
 	vd->mc_rules.n = 0;
-	for (g = vd->groups; g < vd->groups + OTTO_VLANDEV_GROUPS; g++)
+	for (g = vd->groups; g < vd->groups + OTTO_VLANDEV_GROUPS; g++) {
 		g->want = 0;
+		g->open = 0;
+	}
 
 	dsa_switch_for_each_user_port(dp, priv->ds) {
 		struct net_device *brport = dsa_port_to_bridge_port(dp);
@@ -266,6 +288,8 @@ int otto_vlandev_sync(struct otto_dsa_priv *priv)
 
 			if (g) {
 				g->want |= port;
+				if (!br_port_flag_is_set(upper, BR_ISOLATED))
+					g->open |= port;
 				otto_pie_set_want(&vd->mc_rules, key, g->hw_vid, port);
 			}
 		}

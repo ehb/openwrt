@@ -15,6 +15,8 @@ struct otto_iso_cfg {
 	u32 port_ctrl;			/* RTL83xx */
 	enum otto_table_id table;	/* RTL93xx */
 	u8 table_shift;
+	u32 vlan_ctrl;			/* which VID of a frame counts for the entries */
+	u32 vlan_entries;
 };
 
 extern const struct otto_iso_cfg otto_iso_838x_cfg;
@@ -25,6 +27,7 @@ extern const struct otto_iso_cfg otto_iso_931x_cfg;
 u64 otto_iso_83xx_ingress_blocked(struct otto_dsa_priv *priv, int port);
 
 void otto_iso_cpu_port_sync(struct otto_dsa_priv *priv);
+void otto_iso_vlan_set(struct otto_dsa_priv *priv, int idx, u16 vid, u64 open);
 
 /* Caller must hold priv->reg_mutex. */
 void otto_iso_update_port_member(struct otto_dsa_priv *priv, int port,
