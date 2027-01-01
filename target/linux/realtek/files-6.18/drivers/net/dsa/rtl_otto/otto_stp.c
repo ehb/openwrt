@@ -181,6 +181,28 @@ static void otto_stp_port_slot_state_set(struct otto_dsa_priv *priv, int port,
 	otto_stp_set(priv, mst_slot, port, hw_state);
 }
 
+/*
+ * The state that the bridge has for a port in an MSTI. It can be another one than disabled if the
+ * port joins a LAG that has been in the bridge before. Look for a VLAN in the MSTI first:
+ * br_mst_get_state() must not be called for a port without any.
+ */
+static u8 otto_stp_port_bridge_state(struct dsa_port *dp, u16 msti)
+{
+	struct net_device *brport = dsa_port_to_bridge_port(dp);
+	DECLARE_BITMAP(vids, VLAN_N_VID) = {};
+	struct bridge_vlan_info info;
+	u8 state = BR_STATE_DISABLED;
+	unsigned int vid;
+
+	br_mst_get_info(dsa_port_bridge_dev_get(dp), msti, vids);
+	for_each_set_bit(vid, vids, VLAN_N_VID)
+		if (!br_vlan_get_info(brport, vid, &info) &&
+		    !br_mst_get_state(brport, msti, &state))
+			break;
+
+	return state;
+}
+
 /* The state last requested for a port in an MSTI of its bridge, in whichever slot that is */
 static u8 otto_stp_port_msti_state(struct otto_dsa_priv *priv, struct dsa_port *dp, u16 msti)
 				   __must_hold(&priv->reg_mutex)
@@ -195,7 +217,7 @@ static u8 otto_stp_port_msti_state(struct otto_dsa_priv *priv, struct dsa_port *
 		if (priv->msts[i].msti[bridge_num] == msti)
 			return priv->msts[i].port_req[dp->index];
 
-	return BR_STATE_DISABLED;
+	return otto_stp_port_bridge_state(dp, msti);
 }
 
 /**
@@ -402,15 +424,37 @@ int otto_stp_slot_check(struct otto_dsa_priv *priv, struct dsa_port *dp, u16 vid
 	return otto_stp_slot_replace(priv, bridge_num, 0, mst_slot);
 }
 
-/* Start disabled in all MSTIs of the bridge, common code will take care of CIST */
+/*
+ * Common code takes care of the CIST only, and the bridge does not repeat the MST states of a LAG
+ * that it has already. Ask the bridge only for the first member: it names the state of one VLAN in
+ * the MSTI, and that is the one of the CIST if the VLAN came later.
+ */
 void otto_stp_port_bridge_join(struct otto_dsa_priv *priv, int port, unsigned int bridge_num)
 			       __must_hold(&priv->reg_mutex)
 {
+	struct dsa_port *dp = dsa_to_port(priv->ds, port);
+	struct dsa_port *member = NULL;
+	struct otto_stp_mst *slot;
+	struct dsa_port *other;
 	unsigned int i;
+	u8 state;
 
-	for (i = 1; i < priv->stp->n_mst; i++)
-		if (priv->msts[i - 1].msti[bridge_num])
-			otto_stp_port_slot_state_set(priv, port, BR_STATE_DISABLED, i);
+	if (dp->lag)
+		dsa_lag_foreach_port(other, priv->ds->dst, dp->lag)
+			if (other != dp && dsa_port_bridge_same(other, dp))
+				member = other;
+
+	for (i = 1; i < priv->stp->n_mst; i++) {
+		slot = &priv->msts[i - 1];
+		if (!slot->msti[bridge_num])
+			continue;
+
+		if (member)
+			state = slot->port_req[member->index];
+		else
+			state = otto_stp_port_bridge_state(dp, slot->msti[bridge_num]);
+		otto_stp_port_slot_state_set(priv, port, state, i);
+	}
 }
 
 /* Back to the state of the CIST. After the last port another bridge can get the number. */
