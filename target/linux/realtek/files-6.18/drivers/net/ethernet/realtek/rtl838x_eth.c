@@ -238,6 +238,7 @@ static bool rteth_839x_decode_tag(struct rteth_frag *frag, struct rteth_dsa_tag 
 	t->queue = (frag->cpu_tag[4] & 0xe000) >> 13;
 	t->port = frag->cpu_tag[1] & 0x3f;
 	t->crc_error = frag->cpu_tag[4] & BIT(6);
+	t->unknown_da = t->reason == 28; /* unknown unicast or multicast */
 	if ((frag->cpu_tag[4] & 0x3f) == RTETH_839X_SFLOW_RX)
 		t->sflow = RTETH_SFLOW_RX;
 
@@ -1737,6 +1738,7 @@ static const struct rteth_cfg rteth_839x_cfg = {
 	.tx_rx_enable		= 0xc,
 	.tx_trigger_mask	= BIT(1),
 	.mac_l2_port_ctrl	= RTETH_839X_MAC_L2_PORT_CTRL,
+	.l2_port_lm_act		= RTETH_839X_L2_PORT_LM_ACT,
 	.qm_pkt2cpu_intpri_map	= RTETH_839X_QM_PKT2CPU_INTPRI_MAP,
 	.qm_rsn2cpuqid_ctrl	= RTETH_839X_QM_PKT2CPU_INTPRI_0,
 	.qm_rsn2cpuqid_cnt	= RTETH_839X_QM_PKT2CPU_INTPRI_CNT,

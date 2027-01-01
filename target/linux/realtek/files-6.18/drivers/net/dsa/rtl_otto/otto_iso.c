@@ -19,6 +19,8 @@
 #define RTL838X_PORT_ISO_VB_ISO_PM_CTRL		(0x4178)
 #define RTL839X_L2_IGR_P_FLTR			(0x3b6c)
 #define RTL839X_PORT_ISO_CTRL			(0x1400)
+#define RTL839X_PORT_ISO_VB_CTRL		(0x2300)
+#define RTL839X_PORT_ISO_VB_ISO_PM_CTRL		(0x2304)
 #define RTL930X_L2_SRC_P_FLTR			(0x940c)
 #define RTL931X_L2_SRC_P_FLTR			(0xcda4)
 
@@ -238,6 +240,8 @@ const struct otto_iso_cfg otto_iso_839x_cfg = {
 	.port_ctrl = RTL839X_PORT_ISO_CTRL,
 	.set = otto_iso_83xx_set,
 	.src_port_filter = RTL839X_L2_IGR_P_FLTR,
+	.vlan_ctrl = RTL839X_PORT_ISO_VB_CTRL,
+	.vlan_entries = RTL839X_PORT_ISO_VB_ISO_PM_CTRL,
 };
 
 const struct otto_iso_cfg otto_iso_930x_cfg = {

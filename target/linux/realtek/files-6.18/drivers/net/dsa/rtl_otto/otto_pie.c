@@ -32,6 +32,8 @@
 
 #define RTL838X_ACL_BLK_LOOKUP_CTRL		(0x6100)
 #define RTL839X_ACL_BLK_LOOKUP_CTRL		(0x1280)
+#define RTL839X_ACL_BLK_GROUP_CTRL		(0x12EC)
+#define RTL839X_ACL_BLK_RESULT_CTRL		(0x12F0)
 #define RTL930X_PIE_BLK_LOOKUP_CTRL		(0xa5a0)
 #define RTL931X_PIE_BLK_LOOKUP_CTRL		(0x4180)
 
@@ -1649,14 +1651,16 @@ const struct otto_pie_cfg otto_pie_838x_cfg = {
 /* RTL839X */
 
 /* Blocks 0..3 are for ingress tc, 4 and 5 for IPv4 and IPv6 flows, 6 for the VLANs
- * kept from a bridge and the tag gate. The two temporary traps must precede all route
- * rules and have independent lookup bits.
- * Keep all four prefix blocks and move the ingress/egress boundary by four.
+ * kept from a bridge, 7 for the tag gate, which has to see the frames of these VLANs as
+ * well. The two temporary traps must precede all route rules and have independent lookup
+ * bits.
+ * Keep all four prefix blocks and move the ingress/egress boundary by five.
  * The CPU tag decoder treats the traps as L3, just like the prefix rules.
  */
 #define RTL839X_HOLD_FIRST	(RTL839X_PIE_L3_FIRST / PIE_BLOCK_SIZE)
 #define RTL839X_GATE_FIRST	(RTL839X_HOLD_FIRST - 1)
-#define RTL839X_FLOW_FIRST	(RTL839X_GATE_FIRST - 2)
+#define RTL839X_VLAN_FIRST	(RTL839X_GATE_FIRST - 1)
+#define RTL839X_FLOW_FIRST	(RTL839X_VLAN_FIRST - 2)
 #define RTL839X_PREFIX_FIRST	(RTL839X_HOLD_FIRST + 2)
 #define RTL839X_PIE_CUTLINE	(RTL839X_PREFIX_FIRST + PIE_L3_RULES / PIE_BLOCK_SIZE)
 
@@ -1772,6 +1776,12 @@ static int otto_pie_839x_setup(struct otto_dsa_priv *priv)
 	if (err)
 		return err;
 
+	/* No block is joined with the next one, and only the first hit in each acts */
+	err = regmap_write(priv->map, RTL839X_ACL_BLK_GROUP_CTRL, 0) ?:
+	      regmap_write(priv->map, RTL839X_ACL_BLK_RESULT_CTRL, 0);
+	if (err)
+		return err;
+
 	err = otto_pie_83xx_user_templates_init(priv, RTL839X_ACL_TMPLTE_CTRL(PIE_USER_TEMPLATE),
 						rtl839x_user_templates);
 
@@ -1779,11 +1789,11 @@ static int otto_pie_839x_setup(struct otto_dsa_priv *priv)
 }
 
 static const u8 rtl839x_block_templates[][2] = {
-	/* tc, the flows, then the tag gate */
+	/* tc, the flows, the VLANs kept from a bridge, then the tag gate */
 	[0 ... RTL839X_FLOW_FIRST - 1] = { 2, 3 },
 	[RTL839X_FLOW_FIRST] = { PIE_USER_TEMPLATE + 1, PIE_USER_TEMPLATE + 1 },
 	[RTL839X_FLOW_FIRST + 1] = { PIE_USER_TEMPLATE + 2, 3 },
-	[RTL839X_GATE_FIRST] = { 0, 0 },
+	[RTL839X_VLAN_FIRST ... RTL839X_GATE_FIRST] = { 0, 0 },
 	/* The holds and the route rules use identical match fields. */
 	[RTL839X_HOLD_FIRST ... RTL839X_PIE_CUTLINE - 1] = { PIE_USER_TEMPLATE, PIE_USER_TEMPLATE },
 	/* Egress */
@@ -1794,9 +1804,11 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.cls_flower = true,
 	.l4_type_from_l4 = true,
 	.regions = {
-		[OTTO_PIE_VLANDEV] = { PIE_ROW(RTL839X_GATE_FIRST, 0), 32 },
-		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL839X_GATE_FIRST, 32), 1 },
-		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 33), 93 },
+		[OTTO_PIE_VLANDEV_MC] = { PIE_ROW(RTL839X_VLAN_FIRST, 0), OTTO_VLANDEV_GROUPS },
+		[OTTO_PIE_VLANDEV] = { PIE_ROW(RTL839X_VLAN_FIRST, OTTO_VLANDEV_GROUPS),
+				       PIE_BLOCK_SIZE - OTTO_VLANDEV_GROUPS },
+		[OTTO_PIE_GATE_SHUT] = { PIE_ROW(RTL839X_GATE_FIRST, 0), 1 },
+		[OTTO_PIE_GATE] = { PIE_ROW(RTL839X_GATE_FIRST, 1), 125 },
 		[OTTO_PIE_GATE_TRAP] = { PIE_ROW(RTL839X_GATE_FIRST, 126), 2 },
 		[OTTO_PIE_HOLD] = { PIE_ROW(RTL839X_HOLD_FIRST, 0), 2 * PIE_BLOCK_SIZE },
 		[OTTO_PIE_ROUTE] = { PIE_ROW(RTL839X_PREFIX_FIRST, 0), PIE_L3_RULES },
@@ -1804,7 +1816,7 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.group_blocks = 1,
 	.flow_first = PIE_ROW(RTL839X_FLOW_FIRST, 0),
 	.flow6_first = PIE_ROW(RTL839X_FLOW_FIRST + 1, 0),
-	.flow_end = PIE_ROW(RTL839X_GATE_FIRST, 0),
+	.flow_end = PIE_ROW(RTL839X_VLAN_FIRST, 0),
 	.flow_templates = rtl839x_block_templates[RTL839X_FLOW_FIRST],
 	.n_blocks = ARRAY_SIZE(rtl839x_block_templates),
 	.tc_blocks = RTL839X_FLOW_FIRST,

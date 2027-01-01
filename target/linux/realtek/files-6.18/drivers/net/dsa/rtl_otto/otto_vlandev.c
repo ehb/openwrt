@@ -46,13 +46,14 @@ static void otto_vlandev_fill(struct otto_dsa_priv *priv, const struct otto_pie_
 		otto_pie_trap(priv, pr);
 
 	/* The switch learns the source address of a trapped frame as well. Do not let the
-	 * lower bridge have it: nothing is learnt in VLAN 0. RTL839x has no action that
-	 * keeps the tag.
+	 * lower bridge have it: nothing is learnt in VLAN 0.
 	 */
+	pr->ivid_sel = true;
+	pr->ivid_act = PIE_ACT_VID_ASSIGN;
+	pr->ivid_data = r->val;
+
+	/* RTL839x has no such action, and goes by the ports, which keep the tag */
 	if (priv->pie->tagst_keep) {
-		pr->ivid_sel = true;
-		pr->ivid_act = PIE_ACT_VID_ASSIGN;
-		pr->ivid_data = r->val;
 		pr->tagst_sel = true;
 		pr->tagst_data = RTL838X_PIE_TAGST_KEEP_INNER;
 	}

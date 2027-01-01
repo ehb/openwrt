@@ -1335,7 +1335,7 @@ static void otto_vlan_839x_profile_setup(struct otto_dsa_priv *priv, int profile
 {
 	u32 p[2] = { 0, 0 };
 
-	p[1] = RTL839X_VLAN_L2_LEARN_EN(1);
+	p[1] = RTL839X_VLAN_L2_LEARN_EN(profile != priv->vlan->no_learn_profile);
 	p[1] |= RTL839X_VLAN_L2_UNKN_MC_FLD(MC_PMASK_UNKN_MC_IDX) |
 		RTL839X_VLAN_IP4_UNKN_MC_FLD(MC_PMASK_UNKN_MC_IDX);
 	p[0] |= RTL839X_VLAN_IP6_UNKN_MC_FLD(MC_PMASK_UNKN_MC_IDX);
@@ -2028,6 +2028,7 @@ const struct otto_vlan_cfg otto_vlan_838x_cfg = {
 };
 
 const struct otto_vlan_cfg otto_vlan_839x_cfg = {
+	.no_learn_profile = 1,
 	.port_aft = RTL839X_VLAN_PORT_AFT,
 	.port_igr_fltr = RTL839X_VLAN_PORT_IGR_FLTR,
 	.port_tag_ctrl = RTL839X_VLAN_PORT_TAG_STS_CTRL_BASE,
