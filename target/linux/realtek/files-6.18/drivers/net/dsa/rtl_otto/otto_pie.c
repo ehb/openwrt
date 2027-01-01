@@ -644,10 +644,7 @@ static int otto_pie_row_read(struct otto_dsa_priv *priv, int idx, struct pie_rul
 	if (err)
 		return err;
 
-	if (cfg->rule_fields)
-		otto_pie_read_fixed_fields(cfg, r, pr);
-	else
-		cfg->read_fixed_fields(r, pr);
+	otto_pie_read_fixed_fields(cfg, r, pr);
 	if (!pr->valid)
 		return 0;
 	if (pr->key.tid >= cfg->block_n_templates)
@@ -1420,146 +1417,54 @@ static const u8 rtl839x_user_template[N_FIXED_FIELDS] = {
 	17, 18, 56, 57, 58, 59, 60, 61, 1, 2, 3, 4,
 };
 
-static void otto_pie_839x_read_fixed_fields(u32 r[], struct pie_rule *pr)
+static const struct packed_field_u16 rtl839x_rule_fields[] = {
+	PIE_BIT(111, valid),
+	PIE_BIT(110, cond_not),
+	PIE_BIT(109, cond_and1),
+	PIE_BIT(108, cond_and2),
+	PIE_BIT(107, bypass_sel),
+	PIE_BIT(106, mpls_sel),
+	PIE_BIT(105, nopri_sel),
+	PIE_BIT(104, ovid_sel),
+	PIE_BIT(103, ivid_sel),
+	PIE_BIT(102, meter_sel),
+	PIE_BIT(101, mir_sel),
+	PIE_BIT(100, log_sel),
+	PIE_BIT(99, fwd_sel),
+	PIE_BITS(98, 96, fwd_act),
+	PIE_BITS(95, 82, fwd_data),
+	PIE_BIT(81, log_octets),
+	PIE_BITS(80, 70, log_data),
+	PIE_BITS(68, 67, mir_data),
+	PIE_BITS(66, 58, meter_data),
+	PIE_BITS(56, 55, ivid_act),
+	PIE_BITS(52, 41, ivid_data),
+	PIE_BITS(39, 38, ovid_act),
+	PIE_BITS(35, 24, ovid_data),
+	PIE_BITS(22, 20, nopri_data),
+	PIE_BIT(19, mpls_act),
+	PIE_BITS(18, 10, mpls_lib_idx),
+	PIE_BIT(9, bypass_all),
+	PIE_BIT(8, bypass_igr_stp),
+	PIE_BIT(7, bypass_ibc_sc),
+};
+
+static int otto_pie_839x_write_action(u32 r[], struct pie_rule *pr)
 {
-	pr->key.spmmask_fix = (r[6] >> 30) & 0x3;
-	pr->key.spn = (r[6] >> 24) & 0x3f;
-	pr->key.mgnt_vlan = (r[6] >> 23) & 1;
-	pr->key.dmac_hit_sw = (r[6] >> 22) & 1;
-	pr->key.not_first_frag = (r[6] >> 21) & 1;
-	pr->key.frame_type_l4 = (r[6] >> 18) & 7;
-	pr->key.frame_type = (r[6] >> 16) & 3;
-	pr->key.otag_fmt = (r[6] >> 15) & 1;
-	pr->key.itag_fmt = (r[6] >> 14) & 1;
-	pr->key.otag_exist = (r[6] >> 13) & 1;
-	pr->key.itag_exist = (r[6] >> 12) & 1;
-	pr->key.frame_type_l2 = (r[6] >> 10) & 3;
-	pr->key.tid = (r[6] >> 8) & 3;
-
-	pr->mask.spmmask_fix = (r[12] >> 6) & 0x3;
-	pr->mask.spn = r[12]  & 0x3f;
-	pr->mask.mgnt_vlan = (r[13] >> 31) & 1;
-	pr->mask.dmac_hit_sw = (r[13] >> 30) & 1;
-	pr->mask.not_first_frag = (r[13] >> 29) & 1;
-	pr->mask.frame_type_l4 = (r[13] >> 26) & 7;
-	pr->mask.frame_type = (r[13] >> 24) & 3;
-	pr->mask.otag_fmt = (r[13] >> 23) & 1;
-	pr->mask.itag_fmt = (r[13] >> 22) & 1;
-	pr->mask.otag_exist = (r[13] >> 21) & 1;
-	pr->mask.itag_exist = (r[13] >> 20) & 1;
-	pr->mask.frame_type_l2 = (r[13] >> 18) & 3;
-	pr->mask.tid = (r[13] >> 16) & 3;
-
-	pr->valid = r[13] & BIT(15);
-	pr->cond_not = r[13] & BIT(14);
-	pr->cond_and1 = r[13] & BIT(13);
-	pr->cond_and2 = r[13] & BIT(12);
-}
-
-static void otto_pie_839x_write_fixed_fields(u32 r[],  struct pie_rule *pr)
-{
-	r[6] = ((u32)(pr->key.spmmask_fix & 0x3)) << 30;
-	r[6] |= ((u32)(pr->key.spn & 0x3f)) << 24;
-	r[6] |= pr->key.mgnt_vlan ? BIT(23) : 0;
-	r[6] |= pr->key.dmac_hit_sw ? BIT(22) : 0;
-	r[6] |= pr->key.not_first_frag ? BIT(21) : 0;
-	r[6] |= ((u32)(pr->key.frame_type_l4 & 0x7)) << 18;
-	r[6] |= ((u32)(pr->key.frame_type & 0x3)) << 16;
-	r[6] |= pr->key.otag_fmt ? BIT(15) : 0;
-	r[6] |= pr->key.itag_fmt ? BIT(14) : 0;
-	r[6] |= pr->key.otag_exist ? BIT(13) : 0;
-	r[6] |= pr->key.itag_exist ? BIT(12) : 0;
-	r[6] |= ((u32)(pr->key.frame_type_l2 & 0x3)) << 10;
-	r[6] |= ((u32)(pr->key.tid & 0x3)) << 8;
-
-	r[12] |= ((u32)(pr->mask.spmmask_fix & 0x3)) << 6;
-	r[12] |= (u32)(pr->mask.spn & 0x3f);
-	r[13] |= pr->mask.mgnt_vlan ? BIT(31) : 0;
-	r[13] |= pr->mask.dmac_hit_sw ? BIT(30) : 0;
-	r[13] |= pr->mask.not_first_frag ? BIT(29) : 0;
-	r[13] |= ((u32)(pr->mask.frame_type_l4 & 0x7)) << 26;
-	r[13] |= ((u32)(pr->mask.frame_type & 0x3)) << 24;
-	r[13] |= pr->mask.otag_fmt ? BIT(23) : 0;
-	r[13] |= pr->mask.itag_fmt ? BIT(22) : 0;
-	r[13] |= pr->mask.otag_exist ? BIT(21) : 0;
-	r[13] |= pr->mask.itag_exist ? BIT(20) : 0;
-	r[13] |= ((u32)(pr->mask.frame_type_l2 & 0x3)) << 18;
-	r[13] |= ((u32)(pr->mask.tid & 0x3)) << 16;
-
-	r[13] |= pr->valid ? BIT(15) : 0;
-	r[13] |= pr->cond_not ? BIT(14) : 0;
-	r[13] |= pr->cond_and1 ? BIT(13) : 0;
-	r[13] |= pr->cond_and2 ? BIT(12) : 0;
-}
-
-static int otto_pie_839x_write_action(u32 r[],  struct pie_rule *pr)
-{
-	if (pr->drop) {
-		r[13] |= 0x9;	/* Set ACT_MASK_FWD & FWD_ACT = DROP */
-		r[13] |= BIT(3);
-	} else {
-		r[13] |= pr->fwd_sel ? BIT(3) : 0;
-		r[13] |= pr->fwd_act;
-	}
-	r[13] |= pr->bypass_sel ? BIT(11) : 0;
-	r[13] |= pr->mpls_sel ? BIT(10) : 0;
-	r[13] |= pr->nopri_sel ? BIT(9) : 0;
-	r[13] |= pr->ovid_sel ? BIT(8) : 0;
-	r[13] |= pr->ivid_sel ? BIT(7) : 0;
-	r[13] |= pr->meter_sel ? BIT(6) : 0;
-	r[13] |= pr->mir_sel ? BIT(5) : 0;
-	r[13] |= pr->log_sel ? BIT(4) : 0;
-
-	r[14] |= ((u32)(pr->fwd_data & 0x3fff)) << 18;
-	r[14] |= pr->log_octets ? BIT(17) : 0;
-	r[14] |= ((u32)(pr->log_data & 0x7ff)) << 6;
-	r[14] |= (pr->mir_data & 0x3) << 3;
-	r[14] |= (pr->meter_data >> 6) & 0x7;
-	r[15] |= (u32)(pr->meter_data & 0x3f) << 26;
-	r[15] |= (u32)(pr->ivid_act & 0x3) << 23;
-	r[15] |= (u32)(pr->ivid_data & 0xfff) << 9;
-	r[15] |= (u32)(pr->ovid_act & 0x3) << 6;
-	r[15] |= (pr->ovid_data >> 8) & 0xf;
-	r[16] |= (u32)(pr->ovid_data & 0xff) << 24;
-	r[16] |= (u32)(pr->nopri_data & 0x7) << 20;
-	r[16] |= (u32)(pr->mpls_act & 0x1) << 19;
-	r[16] |= (u32)(pr->mpls_lib_idx & 0x1ff) << 10;
-	r[16] |= pr->bypass_all ? BIT(9) : 0;
-	r[16] |= pr->bypass_igr_stp ? BIT(8) : 0;
-	r[16] |= pr->bypass_ibc_sc ? BIT(7) : 0;
+	/* A drop is a forwarding action here, and the only one */
+	if (pr->drop)
+		r[13] = (r[13] & ~GENMASK(3, 0)) | BIT(3) | PIE_ACT_DROP;
 
 	return 0;
 }
 
 static int otto_pie_839x_read_action(u32 r[], struct pie_rule *pr)
 {
-	if (r[13] & BIT(3)) { /* ACT_MASK_FWD set, is it a drop? */
-		if ((r[13] & 0x7) == 1) {
-			pr->drop = true;
-		} else {
-			pr->fwd_sel = true;
-			pr->fwd_act = r[13] & 0x7;
-		}
+	if (pr->fwd_sel && pr->fwd_act == PIE_ACT_DROP) {
+		pr->drop = true;
+		pr->fwd_sel = false;
+		pr->fwd_act = 0;
 	}
-
-	pr->bypass_sel = r[13] & BIT(11);
-	pr->mpls_sel = r[13] & BIT(10);
-	pr->nopri_sel = r[13] & BIT(9);
-	pr->ovid_sel = r[13] & BIT(8);
-	pr->ivid_sel = r[13] & BIT(7);
-	pr->meter_sel = r[13] & BIT(6);
-	pr->mir_sel = r[13] & BIT(5);
-	pr->log_sel = r[13] & BIT(4);
-
-	pr->fwd_data = r[14] >> 18;
-	pr->log_data = (r[14] >> 6) & 0x7ff;
-	pr->mir_data = (r[14] >> 3) & 0x3;
-
-	/* TODO: Read in the other data fields */
-
-	pr->bypass_all = r[16] & BIT(9);
-	pr->bypass_igr_stp = r[16] & BIT(8);
-	pr->bypass_ibc_sc = r[16] & BIT(7);
 
 	return 0;
 }
@@ -1569,6 +1474,7 @@ static int otto_pie_839x_setup(struct otto_dsa_priv *priv)
 	u32 cutline;
 	int err;
 
+	PIE_CHECK_FIELDS(rtl839x_rule_fields, 29, 17 * sizeof(u32));
 	BUILD_BUG_ON(RTL839X_PIE_L3_FIRST % PIE_BLOCK_SIZE || PIE_L3_RULES % PIE_BLOCK_SIZE);
 
 	/* Confirm the boundary between the ingress and the egress blocks */
@@ -1626,6 +1532,11 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 	.tid_mask = 0x3,
 	.data_bit = 352,
 	.mask_bit = 136,
+	.match_bits = 24,
+	.match_fields = rtl83xx_match_fields,
+	.n_match_fields = ARRAY_SIZE(rtl83xx_match_fields),
+	.rule_fields = rtl839x_rule_fields,
+	.n_rule_fields = ARRAY_SIZE(rtl839x_rule_fields),
 	.icmp_swab = true,
 	.blk_lookup_ctrl = RTL839X_ACL_BLK_LOOKUP_CTRL,
 	.clr_ctrl = RTL839X_ACL_CLR_CTRL,
@@ -1635,10 +1546,8 @@ const struct otto_pie_cfg otto_pie_839x_cfg = {
 
 	.rule_template = otto_pie_rule_template,
 	.read_action = otto_pie_839x_read_action,
-	.read_fixed_fields = otto_pie_839x_read_fixed_fields,
 	.setup = otto_pie_839x_setup,
 	.write_action = otto_pie_839x_write_action,
-	.write_fixed_fields = otto_pie_839x_write_fixed_fields,
 };
 
 /* RTL930X */

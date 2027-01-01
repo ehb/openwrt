@@ -7,6 +7,7 @@
 #include <linux/types.h>
 
 /* PIE actions */
+#define PIE_ACT_DROP		1	/* on RTL839x, the others have bits for it */
 #define PIE_ACT_COPY_TO_PORT	2
 #define PIE_ACT_REDIRECT_TO_PORT 4
 #define PIE_ACT_ROUTE_UC	6
@@ -105,7 +106,6 @@ struct otto_pie_cfg {
 	/* What a row has besides the fields of a template. Only RTL83xx reads rows. */
 	void (*write_fixed_fields)(u32 r[], struct pie_rule *pr);
 	int (*write_action)(u32 r[], struct pie_rule *pr);
-	void (*read_fixed_fields)(u32 r[], struct pie_rule *pr);
 	int (*read_action)(u32 r[], struct pie_rule *pr);
 
 	struct {
