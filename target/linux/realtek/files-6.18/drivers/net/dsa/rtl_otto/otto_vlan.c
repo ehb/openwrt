@@ -1788,6 +1788,28 @@ int otto_vlan_bridge_proto(struct otto_dsa_priv *priv, const struct net_device *
 	return -EINVAL;
 }
 
+/*
+ * Whether another port in the bridge of @dp is one of the @members of VLAN @vid for a VLAN device
+ * only. The bridge sends no frame of its VLAN there, but the switch would. DSA refuses the VLAN
+ * device if the bridge has the VLAN already, but not the other way round.
+ */
+static bool otto_vlan_is_upper_elsewhere(struct otto_dsa_priv *priv, struct dsa_port *dp, u16 vid,
+					 u64 members)
+{
+	struct bridge_vlan_info info;
+	struct dsa_port *other;
+
+	dsa_switch_for_each_user_port(other, priv->ds) {
+		struct net_device *brport = dsa_port_to_bridge_port(other);
+
+		if ((members & BIT_ULL(other->index)) && dsa_port_bridge_same(dp, other) &&
+		    brport != dsa_port_to_bridge_port(dp) && br_vlan_get_info(brport, vid, &info))
+			return true;
+	}
+
+	return false;
+}
+
 int otto_vlan_port_add(struct dsa_switch *ds, int port,
 		       const struct switchdev_obj_port_vlan *vlan,
 		       struct netlink_ext_ack *extack)
@@ -1835,6 +1857,15 @@ int otto_vlan_port_add(struct dsa_switch *ds, int port,
 		if (priv->vlan_proto[vlan->vid] && priv->vlan_proto[vlan->vid] != proto) {
 			mutex_unlock(&priv->reg_mutex);
 			NL_SET_ERR_MSG_MOD(extack, "VLAN is in use by a bridge with another VLAN protocol");
+			return -EBUSY;
+		}
+
+		/* Only the bridge names a device */
+		if (vlan->obj.orig_dev &&
+		    otto_vlan_is_upper_elsewhere(priv, dsa_to_port(ds, port), vlan->vid,
+						 info.member_ports)) {
+			mutex_unlock(&priv->reg_mutex);
+			NL_SET_ERR_MSG_MOD(extack, "Another port has a VLAN device with this VID");
 			return -EBUSY;
 		}
 
