@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * VLAN devices on the ports of a bridge without VLAN filtering
+ * VLAN devices on the ports of a bridge
  *
  * Such a device, for example lan1.10, takes its frames before the bridge sees them, also
- * while it is down. The switch would forward them in the VID of the bridge: rules trap them.
+ * while it is down. The switch would forward them in the VID of the bridge, or to all ports with
+ * such a device if the bridge filters VLANs: rules trap them.
  *
- * If lan1.10 and lan2.10 are in a bridge of their own, the switch can forward between them.
- * The rules then put the frames into a VID of the pool, where the switch learns the addresses
- * behind them, and keep the tag. It floods a frame in any VID to all ports of the lower bridge,
- * so whatever goes to more than one port still is for the CPU alone: rules trap broadcast and
- * multicast, and the port traps unknown unicast, that of the lower bridge as well.
+ * If lan1.10 and lan2.10 are in a bridge of their own, and the one of lan1 and lan2 does not
+ * filter VLANs, the switch can forward between them. The rules then put the frames into a VID of
+ * the pool, where the switch learns the addresses behind them, and keep the tag. It floods a frame
+ * in any VID to all ports of the lower bridge, so whatever goes to more than one port still is for
+ * the CPU alone: rules trap broadcast and multicast, and the port traps unknown unicast, that of
+ * the lower bridge as well.
  *
  * The upper bridge has to know the same stations as the switch. So the port also traps the first
  * frame of a station that is new to it, and the switch forgets the ones the bridge forgets or
@@ -30,11 +32,11 @@
 #include "otto_vlan.h"
 #include "otto_vlandev.h"
 
-/* The key of a rule is the VID of the devices and that of their group, its value the VID the
- * switch forwards in, or 0 to trap the frames
+/* The key of a rule is the VID of the devices and the one their frames go to, its value that one
+ * or 0. The switch forwards in the VID of a group, in all others the frames are trapped.
  */
 #define OTTO_VLANDEV_VID	GENMASK(11, 0)
-#define OTTO_VLANDEV_GROUP	GENMASK(27, 16)
+#define OTTO_VLANDEV_HW_VID	GENMASK(27, 16)
 
 static void otto_vlandev_fill(struct otto_dsa_priv *priv, const struct otto_pie_set_rule *r,
 			      struct pie_rule *pr)
@@ -42,11 +44,12 @@ static void otto_vlandev_fill(struct otto_dsa_priv *priv, const struct otto_pie_
 	otto_pie_match_tagged(pr);
 	pr->itag = FIELD_GET(OTTO_VLANDEV_VID, r->key);
 	pr->itag_m = VLAN_VID_MASK;
-	if (!r->val)
+	if (r->val < OTTO_VLAN_RSV_START)
 		otto_pie_trap(priv, pr);
 
 	/* The switch learns the source address of a trapped frame as well. Do not let the
-	 * lower bridge have it: nothing is learnt in VLAN 0.
+	 * lower bridge have it: nothing is learnt in VLAN 0. If it filters VLANs, it does not
+	 * have this one, and routes to the station need the address there.
 	 */
 	pr->ivid_sel = true;
 	pr->ivid_act = PIE_ACT_VID_ASSIGN;
@@ -176,6 +179,14 @@ static void otto_vlandev_uc_trap(struct otto_dsa_priv *priv, u64 ports, bool tra
 	}
 }
 
+/* Trap what the switch would forward in the VIDs of the groups */
+static void otto_vlandev_trap_groups(struct otto_vlandev *vd)
+{
+	for (int i = 0; i < vd->rules.n; i++)
+		if (vd->rules.want[i].val >= OTTO_VLAN_RSV_START)
+			vd->rules.want[i].val = 0;
+}
+
 /* Before the switch forwards for a port, all it must not flood is trapped, and until it no
  * longer does. It knows which ports are isolated before that as well, and a group that ends
  * keeps that until otto_vlandev_groups_settle(). After an error a rule can be missing until
@@ -196,8 +207,8 @@ static int otto_vlandev_write(struct otto_dsa_priv *priv)
 
 	otto_vlandev_uc_trap(priv, want, true);
 	err = otto_pie_set_grow(priv, &vd->mc_rules);
-	for (int i = 0; err && i < vd->rules.n; i++)
-		vd->rules.want[i].val = 0;
+	if (err)
+		otto_vlandev_trap_groups(vd);
 
 	err = otto_pie_set_sync(priv, &vd->rules) ?: err;
 	if (err)
@@ -262,27 +273,32 @@ int otto_vlandev_sync(struct otto_dsa_priv *priv)
 
 	dsa_switch_for_each_user_port(dp, priv->ds) {
 		struct net_device *brport = dsa_port_to_bridge_port(dp);
+		struct otto_dsa_port *p = &priv->ports[dp->index];
 		u64 port = BIT_ULL(dp->index);
 
-		if (!dsa_port_bridge_dev_get(dp) || priv->ports[dp->index].vlan_filtering)
+		if (!dsa_port_bridge_dev_get(dp))
 			continue;
 
 		netdev_for_each_upper_dev_rcu(brport, upper, iter) {
+			u16 vid, hw_vid;
 			u32 key;
 
 			if (!is_vlan_dev(upper) || vlan_dev_vlan_proto(upper) != htons(ETH_P_8021Q))
 				continue;
 
-			/* With 802.1ad the switch goes by the outer VID, and no rule sets that */
-			key = FIELD_PREP(OTTO_VLANDEV_VID, vlan_dev_vlan_id(upper));
-			g = priv->ports[dp->index].qinq ? NULL :
+			/* With 802.1ad the switch goes by the outer VID, and no rule sets that. A
+			 * port that filters VLANs is in no VID of a group.
+			 */
+			vid = vlan_dev_vlan_id(upper);
+			g = p->qinq || p->vlan_filtering ? NULL :
 			    otto_vlandev_group_get(priv, upper, brport);
-			if (g)
-				key |= FIELD_PREP(OTTO_VLANDEV_GROUP, g->hw_vid);
+			hw_vid = g ? g->hw_vid : p->vlan_filtering ? vid : 0;
 
-			if (otto_pie_set_want(&vd->rules, key, g ? g->hw_vid : 0, port)) {
+			key = FIELD_PREP(OTTO_VLANDEV_VID, vid) |
+			      FIELD_PREP(OTTO_VLANDEV_HW_VID, hw_vid);
+			if (otto_pie_set_want(&vd->rules, key, hw_vid, port)) {
 				dev_warn_once(priv->dev,
-					      "no rule left for %s, its bridge port forwards the frames as well\n",
+					      "no rule left for %s, the switch forwards its frames as well\n",
 					      upper->name);
 				continue;
 			}
@@ -316,8 +332,7 @@ bool otto_vlandev_yield(struct otto_dsa_priv *priv)
 	lockdep_assert_held(&priv->reg_mutex);
 
 	vd->mc_rules.n = 0;
-	for (int i = 0; i < vd->rules.n; i++)
-		vd->rules.want[i].val = 0;
+	otto_vlandev_trap_groups(vd);
 	for (int i = 0; i < OTTO_VLANDEV_GROUPS; i++)
 		vd->groups[i].want = 0;
 	if (!otto_vlandev_write(priv))
