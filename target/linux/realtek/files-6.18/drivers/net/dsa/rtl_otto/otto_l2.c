@@ -249,11 +249,13 @@ static int otto_l2_lookup(struct otto_dsa_priv *priv, u64 seed, bool must_exist,
 	u64 entry;
 
 	for (int i = 0; i < priv->l2->bucket_size; i++) {
-		entry = priv->l2->read_entry_using_hash(priv, key, i, e);
+		int idx = otto_l2_hash_index(key, i);
+
+		entry = otto_l2_read(priv, idx, e);
 		if (e->valid && otto_l2_seed_match(entry, seed))
-			return otto_l2_hash_index(key, i);
+			return idx;
 		if (!e->valid && free_idx < 0)
-			free_idx = otto_l2_hash_index(key, i);
+			free_idx = idx;
 	}
 
 	for (int idx = priv->l2_hash_rows; idx < priv->l2_rows; idx++) {
