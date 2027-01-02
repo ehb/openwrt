@@ -65,16 +65,16 @@ struct otto_l2_cfg {
 	void (*enable_mcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
 	int (*fast_age)(struct otto_dsa_priv *priv, int port, int vid);
 	void (*fill_entry)(u32 r[], struct otto_l2_entry *e);
+	void (*fill_row)(u32 r[], struct otto_l2_entry *e);
 	u32 (*hash_key)(struct otto_dsa_priv *priv, u64 seed);
+	/* The bit of the VID in the top bit of the hash for row @idx, kept in the entry */
+	bool (*hash_msb)(struct otto_dsa_priv *priv, int idx, u16 rvid);
 	u64 (*hash_seed)(u64 mac, u32 vid);
 	void (*learning_setup)(struct otto_dsa_priv *priv);
 	int (*port_new_salrn)(int port);
 	int (*read_mcast_pmask)(int idx, u64 *portmask);
 	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
 	void (*set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
-	void (*write_cam)(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
-	void (*write_entry_using_hash)(struct otto_dsa_priv *priv,
-				       u32 hash, u32 pos, struct otto_l2_entry *e);
 	void (*write_mcast_pmask)(int idx, u64 portmask);
 };
 

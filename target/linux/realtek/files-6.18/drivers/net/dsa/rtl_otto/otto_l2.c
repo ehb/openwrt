@@ -225,10 +225,14 @@ void otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
 
 void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
 {
-	if (otto_l2_in_cam(priv, idx))
-		priv->l2->write_cam(priv, idx - priv->l2_hash_rows, e);
-	else
-		priv->l2->write_entry_using_hash(priv, idx >> 2, idx & 0x3, e);
+	enum otto_table_id tbl = otto_l2_row(priv, &idx);
+	u32 r[4];
+
+	if (priv->l2->hash_msb && tbl == priv->l2->uc_tbl)
+		e->hash_msb = priv->l2->hash_msb(priv, idx, e->rvid);
+
+	priv->l2->fill_row(r, e);
+	otto_table_write_bytes(tbl, idx, r, priv->l2->entry_words * sizeof(*r));
 }
 
 static int otto_l2_hash_index(u32 key, int slot)
@@ -529,29 +533,6 @@ static void otto_l2_838x_fill_row(u32 r[], struct otto_l2_entry *e)
 	}
 }
 
-static void otto_l2_838x_write_entry_using_hash(struct otto_dsa_priv *priv,
-						u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[3];
-	u32 idx = (0 << 14) | (hash << 2) | pos; /* Access SRAM, with hash and at pos in bucket */
-
-	otto_l2_838x_fill_row(r, e);
-
-	/* Access L2 Table 0 */
-	otto_table_write(priv->l2->uc_tbl, idx, &r);
-}
-
-static void otto_l2_838x_write_cam(struct otto_dsa_priv *priv,
-				   int idx, struct otto_l2_entry *e)
-{
-	u32 r[3];
-
-	otto_l2_838x_fill_row(r, e);
-
-	/* Access L2 Table 1 */
-	otto_table_write(priv->l2->cam_tbl, idx, &r);
-}
-
 static int otto_l2_838x_read_mcast_pmask(int idx, u64 *portmask)
 {
 	u32 buf;
@@ -813,28 +794,6 @@ static void otto_l2_839x_fill_row(u32 r[], struct otto_l2_entry *e)
 		r[1] = e->mc_gip;
 		r[2] |= ((u32)e->mc_portmask_index) << 6;
 	}
-}
-
-static void otto_l2_839x_write_entry_using_hash(struct otto_dsa_priv *priv,
-						u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[3];
-	u32 idx = (0 << 14) | (hash << 2) | pos; /* Access SRAM, with hash and at pos in bucket */
-
-	otto_l2_839x_fill_row(r, e);
-
-	otto_table_write(priv->l2->uc_tbl, idx, &r);
-}
-
-static void otto_l2_839x_write_cam(struct otto_dsa_priv *priv,
-				   int idx, struct otto_l2_entry *e)
-{
-	u32 r[3];
-
-	otto_l2_839x_fill_row(r, e);
-
-	/* Access L2 Table 1 */
-	otto_table_write(priv->l2->cam_tbl, idx, &r);
 }
 
 static int otto_l2_839x_read_mcast_pmask(int idx, u64 *portmask)
@@ -1197,32 +1156,6 @@ static void otto_l2_930x_fill_row(u32 r[], struct otto_l2_entry *e)
 	}
 }
 
-static void otto_l2_930x_write_entry_using_hash(struct otto_dsa_priv *priv,
-						u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[3];
-	u32 idx = (0 << 14) | (hash << 2) | pos; /* Access SRAM, with hash and at pos in bucket */
-
-	pr_debug("%s: hash %d, pos %d\n", __func__, hash, pos);
-	pr_debug("%s: index %d -> mac %02x:%02x:%02x:%02x:%02x:%02x\n", __func__, idx,
-		 e->mac[0], e->mac[1], e->mac[2], e->mac[3], e->mac[4], e->mac[5]);
-
-	otto_l2_930x_fill_row(r, e);
-
-	otto_table_write(priv->l2->uc_tbl, idx, &r);
-}
-
-static void otto_l2_930x_write_cam(struct otto_dsa_priv *priv,
-				   int idx, struct otto_l2_entry *e)
-{
-	u32 r[3];
-
-	otto_l2_930x_fill_row(r, e);
-
-	/* Access L2 Table 1 */
-	otto_table_write(priv->l2->cam_tbl, idx, &r);
-}
-
 static int otto_l2_930x_read_mcast_pmask(int idx, u64 *portmask)
 {
 	u32 buf;
@@ -1477,44 +1410,15 @@ static void otto_l2_931x_fill_row(u32 r[], struct otto_l2_entry *e)
 	}
 }
 
-static void otto_l2_931x_write_cam(struct otto_dsa_priv *priv,
-				   int idx, struct otto_l2_entry *e)
+/* Each half of the hash table has an algorithm of its own */
+static bool otto_l2_931x_hash_msb(struct otto_dsa_priv *priv, int idx, u16 rvid)
 {
-	u32 r[4];
+	u32 algo = idx < 0x4000 ? BIT(0) : BIT(1);
+	u32 ctrl = 0;
 
-	otto_l2_931x_fill_row(r, e);
+	regmap_read(priv->map, RTL931X_L2_CTRL, &ctrl);
 
-	otto_table_write(priv->l2->cam_tbl, idx, &r);
-}
-
-static void otto_l2_931x_write_entry_using_hash(struct otto_dsa_priv *priv,
-						u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[4], ctrl;
-	u32 idx = (0 << 14) | (hash << 2) | pos; /* Access SRAM, with hash and at pos in bucket */
-	int hash_algo_id;
-
-	pr_debug("%s: hash %d, pos %d\n", __func__, hash, pos);
-	pr_debug("%s: index %d -> mac %02x:%02x:%02x:%02x:%02x:%02x\n", __func__, idx,
-		 e->mac[0], e->mac[1], e->mac[2], e->mac[3], e->mac[4], e->mac[5]);
-
-	if (regmap_read(priv->map, RTL931X_L2_CTRL, &ctrl))
-		return;
-
-	if (idx < 0x4000)
-		hash_algo_id = ctrl & BIT(0);
-	else
-		hash_algo_id = (ctrl & BIT(1)) >> 1;
-
-	if (hash_algo_id == 0)
-		e->hash_msb = (e->rvid >> 2) & 0x1;
-	else
-		e->hash_msb = (e->rvid >> 11) & 0x1;
-
-	otto_l2_931x_fill_row(r, e);
-	pr_debug("%s: %d: %08x %08x %08x\n", __func__, idx, r[0], r[1], r[2]);
-
-	otto_table_write(priv->l2->uc_tbl, idx, &r);
+	return rvid & (ctrl & algo ? BIT(11) : BIT(2));
 }
 
 static void otto_l2_931x_learning_setup(struct otto_dsa_priv *priv)
@@ -1701,6 +1605,7 @@ const struct otto_l2_cfg otto_l2_838x_cfg = {
 	.enable_mcast_flood = otto_l2_enable_mcast_flood,
 	.fast_age = otto_l2_838x_fast_age,
 	.fill_entry = otto_l2_838x_fill_entry,
+	.fill_row = otto_l2_838x_fill_row,
 	.hash_key = otto_l2_838x_hash_key,
 	.hash_seed = otto_l2_838x_hash_seed,
 	.learning_setup = otto_l2_838x_learning_setup,
@@ -1708,8 +1613,6 @@ const struct otto_l2_cfg otto_l2_838x_cfg = {
 	.read_mcast_pmask = otto_l2_838x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_838x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_838x_set_uc_lm_act,
-	.write_cam = otto_l2_838x_write_cam,
-	.write_entry_using_hash = otto_l2_838x_write_entry_using_hash,
 	.write_mcast_pmask = otto_l2_838x_write_mcast_pmask,
 };
 
@@ -1732,6 +1635,7 @@ const struct otto_l2_cfg otto_l2_839x_cfg = {
 	.enable_mcast_flood = otto_l2_enable_mcast_flood,
 	.fast_age = otto_l2_839x_fast_age,
 	.fill_entry = otto_l2_839x_fill_entry,
+	.fill_row = otto_l2_839x_fill_row,
 	.hash_key = otto_l2_839x_hash_key,
 	.hash_seed = otto_l2_839x_hash_seed,
 	.learning_setup = otto_l2_839x_learning_setup,
@@ -1739,8 +1643,6 @@ const struct otto_l2_cfg otto_l2_839x_cfg = {
 	.read_mcast_pmask = otto_l2_839x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_839x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_839x_set_uc_lm_act,
-	.write_cam = otto_l2_839x_write_cam,
-	.write_entry_using_hash = otto_l2_839x_write_entry_using_hash,
 	.write_mcast_pmask = otto_l2_839x_write_mcast_pmask,
 };
 
@@ -1763,6 +1665,7 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 	.enable_learning = otto_l2_930x_enable_learning,
 	.fast_age = otto_l2_930x_fast_age,
 	.fill_entry = otto_l2_930x_fill_entry,
+	.fill_row = otto_l2_930x_fill_row,
 	.hash_key = otto_l2_930x_hash_key,
 	.hash_seed = otto_l2_930x_hash_seed,
 	.learning_setup = otto_l2_930x_learning_setup,
@@ -1770,8 +1673,6 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 	.read_mcast_pmask = otto_l2_930x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_930x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_930x_set_uc_lm_act,
-	.write_cam = otto_l2_930x_write_cam,
-	.write_entry_using_hash = otto_l2_930x_write_entry_using_hash,
 	.write_mcast_pmask = otto_l2_930x_write_mcast_pmask,
 };
 
@@ -1793,14 +1694,14 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.enable_learning = otto_l2_931x_enable_learning,
 	.fast_age = otto_l2_931x_fast_age,
 	.fill_entry = otto_l2_931x_fill_entry,
+	.fill_row = otto_l2_931x_fill_row,
 	.hash_key = otto_l2_931x_hash_key,
+	.hash_msb = otto_l2_931x_hash_msb,
 	.hash_seed = otto_l2_931x_hash_seed,
 	.learning_setup = otto_l2_931x_learning_setup,
 	.port_new_salrn = otto_l2_931x_port_new_salrn,
 	.read_mcast_pmask = otto_l2_931x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_931x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_931x_set_uc_lm_act,
-	.write_cam = otto_l2_931x_write_cam,
-	.write_entry_using_hash = otto_l2_931x_write_entry_using_hash,
 	.write_mcast_pmask = otto_l2_931x_write_mcast_pmask,
 };
