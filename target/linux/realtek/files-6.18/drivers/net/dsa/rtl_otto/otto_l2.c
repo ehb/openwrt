@@ -203,17 +203,24 @@ static bool otto_l2_in_cam(struct otto_dsa_priv *priv, int idx)
 	return idx >= priv->l2_hash_rows;
 }
 
-/* Read the entry at L2 index @idx and return the seed it is looked up by, or 0
- * if it is not valid. With a position below 4, read_entry_using_hash() reads
- * row (bucket << 2 | pos) on every family, the second hash block of RTL930x and
- * RTL931x included.
- */
-u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+/* The table with the entry at L2 index @idx, which becomes the row in there */
+static enum otto_table_id otto_l2_row(struct otto_dsa_priv *priv, int *idx)
 {
-	if (otto_l2_in_cam(priv, idx))
-		return priv->l2->read_cam(priv, idx - priv->l2_hash_rows, e);
+	if (!otto_l2_in_cam(priv, *idx))
+		return priv->l2->uc_tbl;
 
-	return priv->l2->read_entry_using_hash(priv, idx >> 2, idx & 0x3, e);
+	*idx -= priv->l2_hash_rows;
+
+	return priv->l2->cam_tbl;
+}
+
+void otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
+{
+	enum otto_table_id tbl = otto_l2_row(priv, &idx);
+	u32 r[4];
+
+	otto_table_read_bytes(tbl, idx, r, 0, priv->l2->entry_words * sizeof(*r));
+	priv->l2->fill_entry(r, e);
 }
 
 void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e)
@@ -229,10 +236,9 @@ static int otto_l2_hash_index(u32 key, int slot)
 	return slot > 3 ? ((key >> 14) & 0xffff) | (slot & 3) : ((key << 2) | slot) & 0xffff;
 }
 
-/* The readers return the seed of an entry in the low 60 bits */
-static bool otto_l2_seed_match(u64 entry, u64 seed)
+static bool otto_l2_match(struct otto_dsa_priv *priv, const struct otto_l2_entry *e, u64 seed)
 {
-	return (entry & GENMASK_ULL(59, 0)) == seed;
+	return e->valid && priv->l2->hash_seed(ether_addr_to_u64(e->mac), e->rvid) == seed;
 }
 
 /* Look @seed up in its hash bucket, then in the CAM, which takes the entries of
@@ -246,21 +252,20 @@ static int otto_l2_lookup(struct otto_dsa_priv *priv, u64 seed, bool must_exist,
 {
 	u32 key = priv->l2->hash_key(priv, seed);
 	int free_idx = -ENOSPC;
-	u64 entry;
 
 	for (int i = 0; i < priv->l2->bucket_size; i++) {
 		int idx = otto_l2_hash_index(key, i);
 
-		entry = otto_l2_read(priv, idx, e);
-		if (e->valid && otto_l2_seed_match(entry, seed))
+		otto_l2_read(priv, idx, e);
+		if (otto_l2_match(priv, e, seed))
 			return idx;
 		if (!e->valid && free_idx < 0)
 			free_idx = idx;
 	}
 
 	for (int idx = priv->l2_hash_rows; idx < priv->l2_rows; idx++) {
-		entry = otto_l2_read(priv, idx, e);
-		if (e->valid && otto_l2_seed_match(entry, seed))
+		otto_l2_read(priv, idx, e);
+		if (otto_l2_match(priv, e, seed))
 			return idx;
 		if (!e->valid && free_idx < 0)
 			free_idx = idx;
@@ -269,9 +274,6 @@ static int otto_l2_lookup(struct otto_dsa_priv *priv, u64 seed, bool must_exist,
 	if (must_exist)
 		return -ENOENT;
 
-	/* The readers of RTL930x and RTL931x return as soon as they see a
-	 * clear valid bit, leaving the rest of the last valid entry in @e.
-	 */
 	memset(e, 0, sizeof(*e));
 
 	return free_idx;
@@ -292,9 +294,9 @@ int otto_l2_find_slot(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry
 /* Whether the entry at L2 index @idx, read into @e, is the one for @seed */
 bool otto_l2_holds(struct otto_dsa_priv *priv, int idx, u64 seed, struct otto_l2_entry *e)
 {
-	u64 entry = otto_l2_read(priv, idx, e);
+	otto_l2_read(priv, idx, e);
 
-	return e->valid && otto_l2_seed_match(entry, seed);
+	return otto_l2_match(priv, e, seed);
 }
 
 void otto_l2_83xx_flood_setup(struct otto_dsa_priv *priv)
@@ -527,26 +529,6 @@ static void otto_l2_838x_fill_row(u32 r[], struct otto_l2_entry *e)
 	}
 }
 
-/* Read an L2 UC or MC entry out of a hash bucket of the L2 forwarding table
- * hash is the id of the bucket and pos is the position of the entry in that bucket
- * The data read from the SoC is filled into otto_l2_entry
- */
-static u64 otto_l2_838x_read_entry_using_hash(struct otto_dsa_priv *priv,
-					      u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[3];
-	u32 idx = (0 << 14) | (hash << 2) | pos; /* Search SRAM, with hash and at pos in bucket */
-
-	/* Access L2 Table 0 */
-	otto_table_read(priv->l2->uc_tbl, idx, &r);
-
-	otto_l2_838x_fill_entry(r, e);
-	if (!e->valid)
-		return 0;
-
-	return (((u64)r[1]) << 32) | (r[2]);  /* mac and vid concatenated as hash seed */
-}
-
 static void otto_l2_838x_write_entry_using_hash(struct otto_dsa_priv *priv,
 						u32 hash, u32 pos, struct otto_l2_entry *e)
 {
@@ -557,24 +539,6 @@ static void otto_l2_838x_write_entry_using_hash(struct otto_dsa_priv *priv,
 
 	/* Access L2 Table 0 */
 	otto_table_write(priv->l2->uc_tbl, idx, &r);
-}
-
-static u64 otto_l2_838x_read_cam(struct otto_dsa_priv *priv,
-				 int idx, struct otto_l2_entry *e)
-{
-	u32 r[3];
-
-	/* Access L2 Table 1 */
-	otto_table_read(priv->l2->cam_tbl, idx, &r);
-
-	otto_l2_838x_fill_entry(r, e);
-	if (!e->valid)
-		return 0;
-
-	pr_debug("Found in CAM: R1 %x R2 %x R3 %x\n", r[0], r[1], r[2]);
-
-	/* Return MAC with concatenated VID ac concatenated ID */
-	return (((u64)r[1]) << 32) | r[2];
 }
 
 static void otto_l2_838x_write_cam(struct otto_dsa_priv *priv,
@@ -851,25 +815,6 @@ static void otto_l2_839x_fill_row(u32 r[], struct otto_l2_entry *e)
 	}
 }
 
-/* Read an L2 UC or MC entry out of a hash bucket of the L2 forwarding table
- * hash is the id of the bucket and pos is the position of the entry in that bucket
- * The data read from the SoC is filled into otto_l2_entry
- */
-static u64 otto_l2_839x_read_entry_using_hash(struct otto_dsa_priv *priv,
-					      u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[3];
-	u32 idx = (0 << 14) | (hash << 2) | pos; /* Search SRAM, with hash and at pos in bucket */
-
-	otto_table_read(priv->l2->uc_tbl, idx, &r);
-
-	otto_l2_839x_fill_entry(r, e);
-	if (!e->valid)
-		return 0;
-
-	return priv->l2->hash_seed(ether_addr_to_u64(&e->mac[0]), e->rvid);
-}
-
 static void otto_l2_839x_write_entry_using_hash(struct otto_dsa_priv *priv,
 						u32 hash, u32 pos, struct otto_l2_entry *e)
 {
@@ -879,24 +824,6 @@ static void otto_l2_839x_write_entry_using_hash(struct otto_dsa_priv *priv,
 	otto_l2_839x_fill_row(r, e);
 
 	otto_table_write(priv->l2->uc_tbl, idx, &r);
-}
-
-static u64 otto_l2_839x_read_cam(struct otto_dsa_priv *priv,
-				 int idx, struct otto_l2_entry *e)
-{
-	u32 r[3];
-
-	/* Access L2 Table 1 */
-	otto_table_read(priv->l2->cam_tbl, idx, &r);
-
-	otto_l2_839x_fill_entry(r, e);
-	if (!e->valid)
-		return 0;
-
-	pr_debug("Found in CAM: R1 %x R2 %x R3 %x\n", r[0], r[1], r[2]);
-
-	/* Return MAC with concatenated VID ac concatenated ID */
-	return priv->l2->hash_seed(ether_addr_to_u64(&e->mac[0]), e->rvid);
 }
 
 static void otto_l2_839x_write_cam(struct otto_dsa_priv *priv,
@@ -1270,43 +1197,6 @@ static void otto_l2_930x_fill_row(u32 r[], struct otto_l2_entry *e)
 	}
 }
 
-/* Read an L2 UC or MC entry out of a hash bucket of the L2 forwarding table
- * hash is the id of the bucket and pos is the position of the entry in that bucket
- * The data read from the SoC is filled into otto_l2_entry
- */
-static u64 otto_l2_930x_read_entry_using_hash(struct otto_dsa_priv *priv,
-					      u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[3];
-	u32 idx;
-
-	pr_debug("%s: hash %08x, pos: %d\n", __func__, hash, pos);
-
-	/* On the RTL93xx, 2 different hash algorithms are used making it a
-	 * total of 8 buckets that need to be searched, 4 for each hash-half
-	 * Use second hash space when bucket is between 4 and 8
-	 */
-	if (pos >= 4) {
-		pos -= 4;
-		hash >>= 16;
-	} else {
-		hash &= 0xffff;
-	}
-
-	idx = (0 << 14) | (hash << 2) | pos; /* Search SRAM, with hash and at pos in bucket */
-	pr_debug("%s: NOW hash %08x, pos: %d\n", __func__, hash, pos);
-
-	otto_table_read(priv->l2->uc_tbl, idx, &r);
-
-	otto_l2_930x_fill_entry(r, e);
-
-	pr_debug("%s: valid: %d, nh: %d\n", __func__, e->valid, e->next_hop);
-	if (!e->valid)
-		return 0;
-
-	return priv->l2->hash_seed(ether_addr_to_u64(e->mac), e->rvid);
-}
-
 static void otto_l2_930x_write_entry_using_hash(struct otto_dsa_priv *priv,
 						u32 hash, u32 pos, struct otto_l2_entry *e)
 {
@@ -1320,20 +1210,6 @@ static void otto_l2_930x_write_entry_using_hash(struct otto_dsa_priv *priv,
 	otto_l2_930x_fill_row(r, e);
 
 	otto_table_write(priv->l2->uc_tbl, idx, &r);
-}
-
-static u64 otto_l2_930x_read_cam(struct otto_dsa_priv *priv,
-				 int idx, struct otto_l2_entry *e)
-{
-	u32 r[3];
-
-	otto_table_read(priv->l2->cam_tbl, idx, &r);
-
-	otto_l2_930x_fill_entry(r, e);
-	if (!e->valid)
-		return 0;
-
-	return priv->l2->hash_seed(ether_addr_to_u64(e->mac), e->rvid);
 }
 
 static void otto_l2_930x_write_cam(struct otto_dsa_priv *priv,
@@ -1601,56 +1477,6 @@ static void otto_l2_931x_fill_row(u32 r[], struct otto_l2_entry *e)
 	}
 }
 
-/* Read an L2 UC or MC entry out of a hash bucket of the L2 forwarding table
- * hash is the id of the bucket and pos is the position of the entry in that bucket
- * The data read from the SoC is filled into otto_l2_entry
- */
-static u64 otto_l2_931x_read_entry_using_hash(struct otto_dsa_priv *priv,
-					      u32 hash, u32 pos, struct otto_l2_entry *e)
-{
-	u32 r[4];
-	u32 idx;
-
-	pr_debug("%s: hash %08x, pos: %d\n", __func__, hash, pos);
-
-	/* On the RTL93xx, 2 different hash algorithms are used making it a total of
-	 * 8 buckets that need to be searched, 4 for each hash-half
-	 * Use second hash space when bucket is between 4 and 8
-	 */
-	if (pos >= 4) {
-		pos -= 4;
-		hash >>= 16;
-	} else {
-		hash &= 0xffff;
-	}
-
-	idx = (0 << 14) | (hash << 2) | pos; /* Search SRAM, with hash and at pos in bucket */
-	pr_debug("%s: NOW hash %08x, pos: %d\n", __func__, hash, pos);
-
-	otto_table_read(priv->l2->uc_tbl, idx, &r);
-
-	otto_l2_931x_fill_entry(r, e);
-
-	pr_debug("%s: valid: %d, nh: %d\n", __func__, e->valid, e->next_hop);
-	if (!e->valid)
-		return 0;
-
-	return priv->l2->hash_seed(ether_addr_to_u64(e->mac), e->rvid);
-}
-
-static u64 otto_l2_931x_read_cam(struct otto_dsa_priv *priv,
-				 int idx, struct otto_l2_entry *e)
-{
-	u32 r[4];
-
-	otto_table_read(priv->l2->cam_tbl, idx, &r);
-	otto_l2_931x_fill_entry(r, e);
-	if (!e->valid)
-		return 0;
-
-	return priv->l2->hash_seed(ether_addr_to_u64(e->mac), e->rvid);
-}
-
 static void otto_l2_931x_write_cam(struct otto_dsa_priv *priv,
 				   int idx, struct otto_l2_entry *e)
 {
@@ -1859,6 +1685,7 @@ const struct otto_l2_cfg otto_l2_838x_cfg = {
 	.bucket_size = 4,
 	.cam_tbl = RTL8380_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL838X_L2_CTRL_1,
+	.entry_words = 3,
 	.high_res_age = true,
 	.port_action_bits = 2,
 	.port_aging_out = RTL838X_L2_PORT_AGING_OUT,
@@ -1873,12 +1700,11 @@ const struct otto_l2_cfg otto_l2_838x_cfg = {
 	.enable_learning = otto_l2_838x_enable_learning,
 	.enable_mcast_flood = otto_l2_enable_mcast_flood,
 	.fast_age = otto_l2_838x_fast_age,
+	.fill_entry = otto_l2_838x_fill_entry,
 	.hash_key = otto_l2_838x_hash_key,
 	.hash_seed = otto_l2_838x_hash_seed,
 	.learning_setup = otto_l2_838x_learning_setup,
 	.port_new_salrn = otto_l2_838x_port_new_salrn,
-	.read_cam = otto_l2_838x_read_cam,
-	.read_entry_using_hash = otto_l2_838x_read_entry_using_hash,
 	.read_mcast_pmask = otto_l2_838x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_838x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_838x_set_uc_lm_act,
@@ -1891,6 +1717,7 @@ const struct otto_l2_cfg otto_l2_839x_cfg = {
 	.bucket_size = 4,
 	.cam_tbl = RTL8390_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL839X_L2_CTRL_1,
+	.entry_words = 3,
 	.port_action_bits = 2,
 	.port_aging_out = RTL839X_L2_PORT_AGING_OUT,
 	.port_mv_act = RTL839X_L2_PORT_MV_ACT,
@@ -1904,12 +1731,11 @@ const struct otto_l2_cfg otto_l2_839x_cfg = {
 	.enable_learning = otto_l2_839x_enable_learning,
 	.enable_mcast_flood = otto_l2_enable_mcast_flood,
 	.fast_age = otto_l2_839x_fast_age,
+	.fill_entry = otto_l2_839x_fill_entry,
 	.hash_key = otto_l2_839x_hash_key,
 	.hash_seed = otto_l2_839x_hash_seed,
 	.learning_setup = otto_l2_839x_learning_setup,
 	.port_new_salrn = otto_l2_839x_port_new_salrn,
-	.read_cam = otto_l2_839x_read_cam,
-	.read_entry_using_hash = otto_l2_839x_read_entry_using_hash,
 	.read_mcast_pmask = otto_l2_839x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_839x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_839x_set_uc_lm_act,
@@ -1923,6 +1749,7 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 	.cam_nexthop = true,
 	.cam_tbl = RTL9300_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL930X_L2_AGE_CTRL,
+	.entry_words = 3,
 	.port_action_bits = 3,
 	.port_aging_out = RTL930X_L2_PORT_AGE_CTRL,
 	.port_mv_act = RTL930X_L2_PORT_MV_ACT,
@@ -1935,12 +1762,11 @@ const struct otto_l2_cfg otto_l2_930x_cfg = {
 	.enable_flood = otto_l2_930x_enable_flood,
 	.enable_learning = otto_l2_930x_enable_learning,
 	.fast_age = otto_l2_930x_fast_age,
+	.fill_entry = otto_l2_930x_fill_entry,
 	.hash_key = otto_l2_930x_hash_key,
 	.hash_seed = otto_l2_930x_hash_seed,
 	.learning_setup = otto_l2_930x_learning_setup,
 	.port_new_salrn = otto_l2_930x_port_new_salrn,
-	.read_cam = otto_l2_930x_read_cam,
-	.read_entry_using_hash = otto_l2_930x_read_entry_using_hash,
 	.read_mcast_pmask = otto_l2_930x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_930x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_930x_set_uc_lm_act,
@@ -1953,6 +1779,7 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.bucket_size = 8,
 	.cam_tbl = RTL9310_TBL_L2_CAM_UC,
 	.ctrl_1 = RTL931X_L2_AGE_CTRL,
+	.entry_words = 4,
 	.port_action_bits = 3,
 	.port_aging_out = RTL931X_L2_PORT_AGE_CTRL,
 	.port_mv_act = RTL931X_L2_PORT_MV_ACT,
@@ -1965,12 +1792,11 @@ const struct otto_l2_cfg otto_l2_931x_cfg = {
 	.enable_flood = otto_l2_931x_enable_flood,
 	.enable_learning = otto_l2_931x_enable_learning,
 	.fast_age = otto_l2_931x_fast_age,
+	.fill_entry = otto_l2_931x_fill_entry,
 	.hash_key = otto_l2_931x_hash_key,
 	.hash_seed = otto_l2_931x_hash_seed,
 	.learning_setup = otto_l2_931x_learning_setup,
 	.port_new_salrn = otto_l2_931x_port_new_salrn,
-	.read_cam = otto_l2_931x_read_cam,
-	.read_entry_using_hash = otto_l2_931x_read_entry_using_hash,
 	.read_mcast_pmask = otto_l2_931x_read_mcast_pmask,
 	.set_ageing_time = otto_l2_931x_set_ageing_time,
 	.set_uc_lm_act = otto_l2_931x_set_uc_lm_act,

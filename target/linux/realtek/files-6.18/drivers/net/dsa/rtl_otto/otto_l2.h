@@ -48,6 +48,7 @@ struct otto_l2_cfg {
 	bool cam_nexthop;
 	enum otto_table_id cam_tbl;
 	int ctrl_1;
+	u8 entry_words;
 	bool high_res_age;
 	u32 port_action_bits;	/* Bits per port in SA and move action registers */
 	u32 port_aging_out;
@@ -63,13 +64,11 @@ struct otto_l2_cfg {
 	void (*enable_learning)(struct otto_dsa_priv *priv, int port, bool enable);
 	void (*enable_mcast_flood)(struct otto_dsa_priv *priv, int port, bool enable);
 	int (*fast_age)(struct otto_dsa_priv *priv, int port, int vid);
+	void (*fill_entry)(u32 r[], struct otto_l2_entry *e);
 	u32 (*hash_key)(struct otto_dsa_priv *priv, u64 seed);
 	u64 (*hash_seed)(u64 mac, u32 vid);
 	void (*learning_setup)(struct otto_dsa_priv *priv);
 	int (*port_new_salrn)(int port);
-	u64 (*read_cam)(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
-	u64 (*read_entry_using_hash)(struct otto_dsa_priv *priv,
-				     u32 hash, u32 pos, struct otto_l2_entry *e);
 	int (*read_mcast_pmask)(int idx, u64 *portmask);
 	int (*set_ageing_time)(struct otto_dsa_priv *priv, unsigned long msec);
 	void (*set_uc_lm_act)(struct otto_dsa_priv *priv, int port, u32 action);
@@ -91,7 +90,7 @@ void otto_l2_port_sync_uc_lm(struct otto_dsa_priv *priv, int port);
 void otto_l2_port_action_set(struct otto_dsa_priv *priv, u32 reg, int port,
 			     enum otto_l2_action action);
 int otto_l2_table_init(struct otto_dsa_priv *priv);
-u64 otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
+void otto_l2_read(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
 void otto_l2_write(struct otto_dsa_priv *priv, int idx, struct otto_l2_entry *e);
 
 int otto_l2_find(struct otto_dsa_priv *priv, u64 seed, struct otto_l2_entry *e);
